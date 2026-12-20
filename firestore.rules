@@ -1,0 +1,49 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Allowlist povolených e-mailů (vše malými písmeny!)
+    // Po nasazení upravte na reálné Google e-maily vaší rodiny/přátel.
+    function allowedEmails() {
+      return [
+        'ja@example.com',
+        'manzelka@example.com'
+      ];
+    }
+
+    function isAllowedUser() {
+      return request.auth != null
+        && request.auth.token.email != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in allowedEmails();
+    }
+
+    // Obchody a metadata letáků (čtení i manuální nahrání povolenými uživateli;
+    // scraper přes Firebase Admin SDK obchází pravidla automaticky)
+    match /stores/{storeId} {
+      allow read, write: if isAllowedUser();
+
+      match /flyers/{flyerId} {
+        allow read, write: if isAllowedUser();
+      }
+    }
+
+    // Sdílené nákupní seznamy a vlastní pořadí sekcí pro každou domácnost
+    match /households/{householdId} {
+      allow read, write: if isAllowedUser();
+
+      match /storeConfigs/{storeId} {
+        allow read, write: if isAllowedUser();
+      }
+
+      match /shoppingItems/{itemId} {
+        allow read, write: if isAllowedUser();
+      }
+    }
+
+    // Výchozí zákaz všeho ostatního
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

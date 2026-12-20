@@ -1,0 +1,44 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Stejný allowlist jako ve firestore.rules (vše malými písmeny!)
+    function allowedEmails() {
+      return [
+        'ja@example.com',
+        'manzelka@example.com'
+      ];
+    }
+
+    function isAllowedUser() {
+      return request.auth != null
+        && request.auth.token.email != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() in allowedEmails();
+    }
+
+    function isValidImage(maxMb) {
+      return request.resource.size <= maxMb * 1024 * 1024
+        && request.resource.contentType.matches('image/(webp|jpeg|png)');
+    }
+
+    // Cache stránek letáků (nahrává GitHub Actions Admin SDK nebo uživatel manuálně)
+    match /flyers/{storeId}/{flyerId}/{fileName} {
+      allow read: if isAllowedUser();
+      allow write: if isAllowedUser() && isValidImage(8);
+      allow delete: if isAllowedUser();
+    }
+
+    // Výřezy z letáků pro nákupní seznam (malé WebP/JPEG obrázky max 2 MB)
+    match /snips/{householdId}/{storeId}/{fileName} {
+      allow read: if isAllowedUser();
+      allow write: if isAllowedUser() && isValidImage(2);
+      allow delete: if isAllowedUser();
+    }
+
+    // Výchozí zákaz
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
