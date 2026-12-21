@@ -1,5 +1,5 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, type Auth } from 'firebase/auth';
+import { browserLocalPersistence, getAuth, setPersistence, type Auth } from 'firebase/auth';
 import {
   initializeFirestore,
   persistentLocalCache,
@@ -16,7 +16,7 @@ const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID as string | undefined,
 };
 
-// Stačí jen Auth + Firestore (100 % zdarma na Firebase Spark bez platební karty)
+// Stačí jen Auth (Email/Password) + Firestore (100 % zdarma na Firebase Spark bez platební karty)
 export const isFirebaseConfigured = Boolean(
   firebaseConfig.apiKey && firebaseConfig.authDomain && firebaseConfig.projectId
 );
@@ -46,6 +46,8 @@ let db: Firestore | null = null;
 if (isFirebaseConfigured) {
   app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
   auth = getAuth(app);
+  // Trvalé přihlášení uložené v IndexedDB (zůstane přihlášené i po zavření prohlížeče / PWA)
+  void setPersistence(auth, browserLocalPersistence);
   try {
     db = initializeFirestore(app, {
       localCache: persistentLocalCache({
@@ -56,8 +58,5 @@ if (isFirebaseConfigured) {
     db = getFirestore(app);
   }
 }
-
-export const googleProvider = new GoogleAuthProvider();
-googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export { app, auth, db };

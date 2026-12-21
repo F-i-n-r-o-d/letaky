@@ -17,7 +17,7 @@ Bez vyplněného `.env` lze aplikaci okamžitě vyzkoušet v **Demo režimu** (o
 
 ### 1. Firebase projekt (zdarma, bez karty)
 1. Ve [Firebase Console](https://console.firebase.google.com/) založte projekt (tarif **Spark**).
-2. Povolte **Build → Authentication → Sign-in method → Google**.
+2. Povolte **Build → Authentication → Sign-in method → Email/Password → Enable** a v záložce **Users → Add user** přidejte účty pro členy rodiny/přátele.
 3. Povolte **Build → Firestore Database** (lokace `eur3 (europe-west)`, production mode).
 4. Upravte e-mailový allowlist ve [`firestore.rules`](./firestore.rules) (malými písmeny) a vložte jej v **Firestore Database → Rules → Publish**.
 5. V **Project settings → General → Your apps (`</>`)** zkopírujte klíče do `.env` podle [`.env.example`](./.env.example).
@@ -25,7 +25,6 @@ Bez vyplněného `.env` lze aplikaci okamžitě vyzkoušet v **Demo režimu** (o
 ### 2. Frontend na Vercelu
 1. Importujte GitHub repozitář na [vercel.com](https://vercel.com/) (Framework Preset: **Vite**).
 2. Přidejte Environment Variables z [`.env.example`](./.env.example) a klikněte na **Deploy**.
-3. Svou Vercel doménu (např. `letaky-xxx.vercel.app`) přidejte ve Firebase Console do **Authentication → Settings → Authorized domains**.
 
 ### 3. Automatické stahování letáků (GitHub Actions)
 1. Ve Firebase Console → **Project settings → Service accounts → Generate new private key**.

@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
-  getRedirectResult,
   onAuthStateChanged,
-  signInWithPopup,
-  signInWithRedirect,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth';
-import { auth, googleProvider, isEmailAllowed, isFirebaseConfigured } from '../lib/firebase';
+import { auth, isEmailAllowed, isFirebaseConfigured } from '../lib/firebase';
 import type { AppUser } from '../types';
 
 const DEMO_SESSION_KEY = 'letaky-demo-session';
@@ -19,13 +18,36 @@ const DEMO_USER: AppUser = {
   isDemo: true,
 };
 
+function mapAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code ?? '';
+  switch (code) {
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Nesprávný e-mail nebo heslo.';
+    case 'auth/invalid-email':
+      return 'Zadejte platnou e-mailovou adresu.';
+    case 'auth/too-many-requests':
+      return 'Příliš mnoho neúspěšných pokusů. Zkuste to prosím za chvíli.';
+    case 'auth/user-disabled':
+      return 'Tento účet byl zakázán.';
+    case 'auth/network-request-failed':
+      return 'Chyba sítě. Zkontrolujte připojení k internetu.';
+    default:
+      return err instanceof Error ? err.message : 'Přihlášení se nezdařilo.';
+  }
+}
+
 export interface AuthState {
   user: AppUser | null;
   loading: boolean;
+  submitting: boolean;
   unauthorizedEmail: string | null;
   error: string | null;
+  info: string | null;
   isFirebaseConfigured: boolean;
-  signInWithGoogle: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  resetPassword: (email: string) => Promise<void>;
   enterDemoMode: () => void;
   logout: () => Promise<void>;
 }
@@ -33,23 +55,18 @@ export interface AuthState {
 export function useAuth(): AuthState {
   const [user, setUser] = useState<AppUser | null>(null);
   const [loading, setLoading] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
   const [unauthorizedEmail, setUnauthorizedEmail] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
 
   useEffect(() => {
-    // Pokud uživatel dříve vstoupil do Demo režimu (a Firebase není nastaven), obnovíme jej
     if (!isFirebaseConfigured || !auth) {
       const hasDemo = window.localStorage.getItem(DEMO_SESSION_KEY) === '1';
       setUser(hasDemo ? DEMO_USER : null);
       setLoading(false);
       return;
     }
-
-    // Zpracuje případný návrat z signInWithRedirect (když prohlížeč zablokoval popup)
-    getRedirectResult(auth).catch((err: unknown) => {
-      const msg = err instanceof Error ? err.message : 'Přihlášení přes přesměrování se nezdařilo.';
-      setError(msg);
-    });
 
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       setError(null);
@@ -64,7 +81,6 @@ export function useAuth(): AuthState {
         setUnauthorizedEmail(email || 'neznámý účet');
         setUser(null);
         setLoading(false);
-        // Okamžitě odhlásíme nepovolený účet
         await signOut(auth!);
         return;
       }
@@ -83,37 +99,47 @@ export function useAuth(): AuthState {
     return () => unsubscribe();
   }, []);
 
-  const signInWithGoogle = useCallback(async () => {
+  const signInWithEmail = useCallback(async (email: string, password: string) => {
     if (!auth) {
       setError('Firebase není nakonfigurován. Nastavte .env nebo použijte Demo režim.');
       return;
     }
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !password) {
+      setError('Vyplňte e-mail i heslo.');
+      return;
+    }
+
+    setSubmitting(true);
     setError(null);
+    setInfo(null);
     setUnauthorizedEmail(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithEmailAndPassword(auth, cleanEmail, password);
     } catch (err) {
-      const code = (err as { code?: string })?.code ?? '';
-      if (
-        code === 'auth/popup-blocked' ||
-        code === 'auth/operation-not-supported-in-this-environment'
-      ) {
-        // Prohlížeč nebo PWA blokuje vyskakovací okno -> plynulý fallback na přesměrování
-        try {
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        } catch (redirectErr) {
-          const rMsg =
-            redirectErr instanceof Error ? redirectErr.message : 'Přihlášení se nezdařilo.';
-          setError(rMsg);
-          return;
-        }
-      }
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        return;
-      }
-      const msg = err instanceof Error ? err.message : 'Přihlášení se nezdařilo.';
-      setError(msg);
+      setError(mapAuthError(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }, []);
+
+  const resetPassword = useCallback(async (email: string) => {
+    if (!auth) return;
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      setError('Pro obnovení hesla nejdříve zadejte svůj e-mail.');
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    setInfo(null);
+    try {
+      await sendPasswordResetEmail(auth, cleanEmail);
+      setInfo(`Odkaz pro nastavení nového hesla byl odeslán na ${cleanEmail}.`);
+    } catch (err) {
+      setError(mapAuthError(err));
+    } finally {
+      setSubmitting(false);
     }
   }, []);
 
@@ -121,6 +147,7 @@ export function useAuth(): AuthState {
     window.localStorage.setItem(DEMO_SESSION_KEY, '1');
     setUnauthorizedEmail(null);
     setError(null);
+    setInfo(null);
     setUser(DEMO_USER);
   }, []);
 
@@ -136,10 +163,13 @@ export function useAuth(): AuthState {
   return {
     user,
     loading,
+    submitting,
     unauthorizedEmail,
     error,
+    info,
     isFirebaseConfigured,
-    signInWithGoogle,
+    signInWithEmail,
+    resetPassword,
     enterDemoMode,
     logout,
   };

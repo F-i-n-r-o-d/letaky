@@ -1,4 +1,15 @@
-import { Lock, LogIn, ShieldAlert, Sparkles } from 'lucide-react';
+import { useState } from 'react';
+import {
+  CheckCircle2,
+  Eye,
+  EyeOff,
+  Loader2,
+  Lock,
+  LogIn,
+  Mail,
+  ShieldAlert,
+  Sparkles,
+} from 'lucide-react';
 import type { AuthState } from '../hooks/useAuth';
 
 interface LoginScreenProps {
@@ -6,6 +17,15 @@ interface LoginScreenProps {
 }
 
 export function LoginScreen({ auth }: LoginScreenProps) {
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void auth.signInWithEmail(email, password);
+  };
+
   return (
     <div className="min-h-screen flex items-center justify-center p-4 bg-slate-50 dark:bg-slate-950">
       <div className="w-full max-w-md rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-7 sm:p-8 shadow-xl shadow-slate-900/5 dark:shadow-black/30">
@@ -40,16 +60,94 @@ export function LoginScreen({ auth }: LoginScreenProps) {
           </div>
         )}
 
-        <div className="mt-7 space-y-3">
+        {auth.info && (
+          <div className="mt-5 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-800 dark:text-emerald-300 flex items-start gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{auth.info}</span>
+          </div>
+        )}
+
+        <div className="mt-6 space-y-4">
           {auth.isFirebaseConfigured ? (
-            <button
-              type="button"
-              onClick={auth.signInWithGoogle}
-              className="w-full flex items-center justify-center gap-2.5 rounded-2xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 text-white dark:text-slate-900 font-semibold py-3.5 px-4 transition cursor-pointer shadow-sm"
-            >
-              <LogIn className="w-5 h-5" />
-              Přihlásit se přes Google
-            </button>
+            <form onSubmit={handleSubmit} className="space-y-3.5">
+              <div>
+                <label
+                  htmlFor="login-email"
+                  className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5"
+                >
+                  E-mail
+                </label>
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="login-email"
+                    type="email"
+                    name="email"
+                    autoComplete="username"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    disabled={auth.submitting}
+                    placeholder="jmeno@email.cz"
+                    className="w-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 pl-10 pr-3.5 py-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label
+                    htmlFor="login-password"
+                    className="block text-xs font-semibold text-slate-600 dark:text-slate-300"
+                  >
+                    Heslo
+                  </label>
+                  <button
+                    type="button"
+                    disabled={auth.submitting}
+                    onClick={() => void auth.resetPassword(email)}
+                    className="text-xs font-medium text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                  >
+                    Zapomenuté heslo?
+                  </button>
+                </div>
+                <div className="relative">
+                  <input
+                    id="login-password"
+                    type={showPassword ? 'text' : 'password'}
+                    name="password"
+                    autoComplete="current-password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    disabled={auth.submitting}
+                    placeholder="••••••••"
+                    className="w-full rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 pl-3.5 pr-11 py-3 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((v) => !v)}
+                    className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                    aria-label={showPassword ? 'Skrýt heslo' : 'Zobrazit heslo'}
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={auth.submitting}
+                className="w-full flex items-center justify-center gap-2 rounded-2xl bg-slate-900 hover:bg-slate-800 dark:bg-white dark:hover:bg-slate-100 disabled:opacity-60 text-white dark:text-slate-900 font-semibold py-3.5 px-4 transition cursor-pointer shadow-sm"
+              >
+                {auth.submitting ? (
+                  <Loader2 className="w-5 h-5 animate-spin" />
+                ) : (
+                  <LogIn className="w-5 h-5" />
+                )}
+                Přihlásit se
+              </button>
+            </form>
           ) : (
             <div className="rounded-2xl border border-sky-500/30 bg-sky-500/10 p-4 text-xs text-sky-900 dark:text-sky-200 leading-relaxed">
               <p className="font-semibold mb-1">Firebase zatím není připojen</p>
@@ -64,9 +162,9 @@ export function LoginScreen({ auth }: LoginScreenProps) {
           <button
             type="button"
             onClick={auth.enterDemoMode}
-            className={`w-full flex items-center justify-center gap-2 rounded-2xl font-semibold py-3.5 px-4 transition cursor-pointer ${
+            className={`w-full flex items-center justify-center gap-2 rounded-2xl font-semibold py-3 px-4 text-sm transition cursor-pointer ${
               auth.isFirebaseConfigured
-                ? 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                ? 'border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                 : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/20'
             }`}
           >
@@ -76,7 +174,7 @@ export function LoginScreen({ auth }: LoginScreenProps) {
         </div>
 
         <p className="mt-6 text-center text-[11px] text-slate-400 dark:text-slate-500">
-          Přístup je chráněn Google přihlášením a allowlistem ve Firestore Security Rules.
+          Přihlášení zůstává v prohlížeči trvale uloženo. Přístup hlídá allowlist ve Firestore Rules.
         </p>
       </div>
     </div>

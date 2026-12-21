@@ -23,9 +23,10 @@ service cloud.firestore {
     }
 
     function isAllowedUser() {
+      // Pozn.: Účty vytváří pouze vlastník ve Firebase Console (Email/Password),
+      // proto nekontrolujeme email_verified (u ručně založených účtů je výchozí false).
       return request.auth != null
         && request.auth.token.email != null
-        && request.auth.token.email_verified == true
         && request.auth.token.email.lower() in allowedEmails();
     }
 
