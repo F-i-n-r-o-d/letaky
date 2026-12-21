@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+} from 'firebase/auth';
 import { auth, googleProvider, isEmailAllowed, isFirebaseConfigured } from '../lib/firebase';
 import type { AppUser } from '../types';
 
@@ -38,6 +44,12 @@ export function useAuth(): AuthState {
       setLoading(false);
       return;
     }
+
+    // Zpracuje případný návrat z signInWithRedirect (když prohlížeč zablokoval popup)
+    getRedirectResult(auth).catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : 'Přihlášení přes přesměrování se nezdařilo.';
+      setError(msg);
+    });
 
     const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
       setError(null);
@@ -81,6 +93,25 @@ export function useAuth(): AuthState {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
+      const code = (err as { code?: string })?.code ?? '';
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        // Prohlížeč nebo PWA blokuje vyskakovací okno -> plynulý fallback na přesměrování
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          const rMsg =
+            redirectErr instanceof Error ? redirectErr.message : 'Přihlášení se nezdařilo.';
+          setError(rMsg);
+          return;
+        }
+      }
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Přihlášení se nezdařilo.';
       setError(msg);
     }
