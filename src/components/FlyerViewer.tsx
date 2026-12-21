@@ -139,9 +139,7 @@ export function FlyerViewer({
       storeId: payload.storeId,
       sectionId: payload.sectionId,
       note: payload.note,
-      blob: pendingCrop.result.blob,
       dataUrl: pendingCrop.result.dataUrl,
-      mimeType: pendingCrop.result.mimeType,
       flyerId: flyer?.id ?? null,
       flyerPage: pendingCrop.pageNumber,
     });

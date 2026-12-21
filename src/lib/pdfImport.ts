@@ -1,5 +1,5 @@
 import * as pdfjsLib from 'pdfjs-dist';
-import { blobToDataUrl } from './cropImage';
+import { encodeCanvasWithinLimit, MAX_FIRESTORE_IMAGE_BYTES } from './cropImage';
 
 // Worker pro pdfjs-dist zabalený přes Vite
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -17,12 +17,12 @@ export interface RenderedPageAsset {
 
 /**
  * Převede lokální PDF soubor letáku na sérii ostrých WebP obrázků přímo v prohlížeči.
- * Ideální fallback, když uživatel stáhne oficiální PDF z webu Albertu nebo Globusu.
+ * Velikost každé stránky je hlídaná pod 600 KB, aby se bezpečně uložila do Firestore Spark.
  */
 export async function convertPdfToPages(
   file: File,
   onProgress?: (current: number, total: number) => void,
-  targetWidth = 1350
+  targetWidth = 1250
 ): Promise<RenderedPageAsset[]> {
   const arrayBuffer = await file.arrayBuffer();
   const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
@@ -33,7 +33,7 @@ export async function convertPdfToPages(
     onProgress?.(pageNum, total);
     const page = await pdf.getPage(pageNum);
     const baseViewport = page.getViewport({ scale: 1 });
-    const scale = Math.min(2.2, targetWidth / baseViewport.width);
+    const scale = Math.min(2.0, targetWidth / baseViewport.width);
     const viewport = page.getViewport({ scale });
 
     const canvas = document.createElement('canvas');
@@ -49,23 +49,14 @@ export async function convertPdfToPages(
 
     await page.render({ canvasContext: ctx, viewport }).promise;
 
-    const blob = await new Promise<Blob | null>((resolve) =>
-      canvas.toBlob(resolve, 'image/webp', 0.82)
-    );
-    const finalBlob =
-      blob ??
-      (await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.84)));
-
-    if (!finalBlob) {
-      throw new Error(`Nepodařilo se převést stránku ${pageNum} na obrázek.`);
-    }
+    const encoded = await encodeCanvasWithinLimit(canvas, MAX_FIRESTORE_IMAGE_BYTES, 0.8);
 
     results.push({
       pageNumber: pageNum,
-      blob: finalBlob,
-      dataUrl: await blobToDataUrl(finalBlob),
-      width: canvas.width,
-      height: canvas.height,
+      blob: encoded.blob,
+      dataUrl: encoded.dataUrl,
+      width: encoded.width,
+      height: encoded.height,
     });
   }
 
@@ -74,12 +65,12 @@ export async function convertPdfToPages(
 
 /**
  * Zpracuje sadu ručně vybraných obrázků stránek (PNG/JPG/WebP), přirozeně je seřadí podle názvu
- * a volitelně zmenší do lehkého WebP.
+ * a optimalizuje do lehkého WebP pod limit Firestore dokumentu.
  */
 export async function convertImageFilesToPages(
   files: File[],
   onProgress?: (current: number, total: number) => void,
-  maxWidth = 1400
+  maxWidth = 1250
 ): Promise<RenderedPageAsset[]> {
   const sorted = [...files].sort((a, b) =>
     a.name.localeCompare(b.name, 'cs', { numeric: true, sensitivity: 'base' })
@@ -103,16 +94,14 @@ export async function convertImageFilesToPages(
     ctx.drawImage(bitmap, 0, 0, width, height);
     bitmap.close();
 
-    const blob =
-      (await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/webp', 0.84))) ??
-      file;
+    const encoded = await encodeCanvasWithinLimit(canvas, MAX_FIRESTORE_IMAGE_BYTES, 0.8);
 
     results.push({
       pageNumber: i + 1,
-      blob,
-      dataUrl: await blobToDataUrl(blob),
-      width,
-      height,
+      blob: encoded.blob,
+      dataUrl: encoded.dataUrl,
+      width: encoded.width,
+      height: encoded.height,
     });
   }
 

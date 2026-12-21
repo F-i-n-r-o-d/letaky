@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   orderBy,
   query,
@@ -10,7 +11,6 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { deleteObject, getDownloadURL, ref, uploadBytes } from 'firebase/storage';
 import { MVP_STORES, getStoreDefinition } from '../config/stores';
 import type {
   AppUser,
@@ -22,8 +22,9 @@ import type {
   StoreRecord,
   StoreSection,
 } from '../types';
+import { createThumbnailDataUrl } from './cropImage';
 import { getDemoFlyer } from './demoFlyers';
-import { db, HOUSEHOLD_ID, storage } from './firebase';
+import { db, HOUSEHOLD_ID } from './firebase';
 import type { RenderedPageAsset } from './pdfImport';
 
 // ============================================================================
@@ -75,7 +76,7 @@ function makeId(prefix: string): string {
 }
 
 // ============================================================================
-// Obchody a letáky
+// Obchody a letáky (100 % Firestore bez Firebase Storage)
 // ============================================================================
 
 export function subscribeStores(
@@ -147,10 +148,44 @@ export async function fetchActiveFlyer(
 
   if (!resolvedFlyerId) return null;
 
-  const flyerSnap = await getDoc(doc(db, 'stores', storeId, 'flyers', resolvedFlyerId));
+  const flyerRef = doc(db, 'stores', storeId, 'flyers', resolvedFlyerId);
+  const flyerSnap = await getDoc(flyerRef);
   if (!flyerSnap.exists()) return null;
 
-  return flyerSnap.data() as FlyerDocument;
+  const meta = flyerSnap.data() as Omit<FlyerDocument, 'pages'> & { pages?: FlyerPage[] };
+
+  // Načteme stránky z podkolekce `pages` (každá stránka = vlastní dokument < 1 MiB)
+  const pagesSnap = await getDocs(
+    query(collection(flyerRef, 'pages'), orderBy('pageNumber', 'asc'))
+  );
+
+  const pages: FlyerPage[] = [];
+  pagesSnap.forEach((pDoc) => {
+    pages.push(pDoc.data() as FlyerPage);
+  });
+
+  return {
+    ...meta,
+    pages: pages.length > 0 ? pages : meta.pages ?? [],
+  };
+}
+
+/**
+ * Smaže starší leták včetně jeho podkolekce `pages`, aby se zbytečně nezaplňoval free 1 GiB limit.
+ */
+async function deleteFlyerWithPages(storeId: StoreId, oldFlyerId: string): Promise<void> {
+  if (!db) return;
+  const oldFlyerRef = doc(db, 'stores', storeId, 'flyers', oldFlyerId);
+  const pagesSnap = await getDocs(collection(oldFlyerRef, 'pages'));
+  const docsToDelete = pagesSnap.docs.map((d) => d.ref);
+
+  // Batch po max 450 operacích
+  for (let i = 0; i < docsToDelete.length; i += 450) {
+    const batch = writeBatch(db);
+    docsToDelete.slice(i, i + 450).forEach((ref) => batch.delete(ref));
+    await batch.commit();
+  }
+  await deleteDoc(oldFlyerRef);
 }
 
 export async function uploadManualFlyer(params: {
@@ -165,8 +200,9 @@ export async function uploadManualFlyer(params: {
   const { user, storeId, title, validFrom, validTo, pages, onUploadProgress } = params;
   const flyerId = makeId('manual');
   const now = Date.now();
+  const coverUrl = pages[0] ? await createThumbnailDataUrl(pages[0].blob) : '';
 
-  if (user.isDemo || !db || !storage) {
+  if (user.isDemo || !db) {
     const flyerPages: FlyerPage[] = pages.map((p, idx) => {
       onUploadProgress?.(idx + 1, pages.length);
       return {
@@ -184,7 +220,7 @@ export async function uploadManualFlyer(params: {
       validFrom,
       validTo,
       pageCount: flyerPages.length,
-      coverUrl: flyerPages[0]?.imageUrl ?? '',
+      coverUrl: coverUrl || flyerPages[0]?.imageUrl || '',
       source: 'manual',
       sourceUrl: null,
       pages: flyerPages,
@@ -196,53 +232,48 @@ export async function uploadManualFlyer(params: {
     return flyerDoc;
   }
 
-  const uploadedPages: FlyerPage[] = [];
-  for (let i = 0; i < pages.length; i++) {
-    const p = pages[i];
-    const ext = p.blob.type === 'image/jpeg' ? 'jpg' : 'webp';
-    const padded = String(p.pageNumber).padStart(3, '0');
-    const storagePath = `flyers/${storeId}/${flyerId}/page-${padded}.${ext}`;
-    const storageRef = ref(storage, storagePath);
-
-    await uploadBytes(storageRef, p.blob, {
-      contentType: p.blob.type || 'image/webp',
-      cacheControl: 'public, max-age=1209600',
-    });
-    const imageUrl = await getDownloadURL(storageRef);
-
-    uploadedPages.push({
-      pageNumber: p.pageNumber,
-      imageUrl,
-      storagePath,
-      width: p.width,
-      height: p.height,
-    });
-    onUploadProgress?.(i + 1, pages.length);
-  }
+  // Zjistíme předchozí aktivní leták pro následné promazání
+  const storeRef = doc(db, 'stores', storeId);
+  const prevStoreSnap = await getDoc(storeRef);
+  const prevFlyerId = (prevStoreSnap.data() as Partial<StoreRecord> | undefined)?.activeFlyer?.id;
 
   const summary: FlyerSummary = {
     id: flyerId,
     title,
     validFrom,
     validTo,
-    pageCount: uploadedPages.length,
-    coverUrl: uploadedPages[0]?.imageUrl ?? '',
+    pageCount: pages.length,
+    coverUrl,
     source: 'manual',
     updatedAt: now,
   };
 
-  const flyerDoc: FlyerDocument = {
+  const flyerRef = doc(db, 'stores', storeId, 'flyers', flyerId);
+  await setDoc(flyerRef, {
     ...summary,
     storeId,
     sourceUrl: null,
-    pages: uploadedPages,
     createdAt: now,
-  };
+  });
+
+  const savedPages: FlyerPage[] = [];
+  for (let i = 0; i < pages.length; i++) {
+    const p = pages[i];
+    const padded = String(p.pageNumber).padStart(3, '0');
+    const pageObj: FlyerPage = {
+      pageNumber: p.pageNumber,
+      imageUrl: p.dataUrl,
+      width: p.width,
+      height: p.height,
+    };
+    await setDoc(doc(flyerRef, 'pages', padded), pageObj);
+    savedPages.push(pageObj);
+    onUploadProgress?.(i + 1, pages.length);
+  }
 
   const storeDef = getStoreDefinition(storeId);
-  await setDoc(doc(db, 'stores', storeId, 'flyers', flyerId), flyerDoc);
   await setDoc(
-    doc(db, 'stores', storeId),
+    storeRef,
     {
       id: storeDef.id,
       name: storeDef.name,
@@ -254,7 +285,22 @@ export async function uploadManualFlyer(params: {
     { merge: true }
   );
 
-  return flyerDoc;
+  // Bezpečně smažeme starý leták, ať nezabírá místo
+  if (prevFlyerId && prevFlyerId !== flyerId) {
+    try {
+      await deleteFlyerWithPages(storeId, prevFlyerId);
+    } catch {
+      // Nevadí, nový leták je již aktivní
+    }
+  }
+
+  return {
+    ...summary,
+    storeId,
+    sourceUrl: null,
+    pages: savedPages,
+    createdAt: now,
+  };
 }
 
 // ============================================================================
@@ -369,46 +415,13 @@ export async function addSnipItem(params: {
   storeId: StoreId;
   sectionId: string;
   note: string;
-  blob: Blob;
   dataUrl: string;
-  mimeType: 'image/webp' | 'image/jpeg';
   flyerId: string | null;
   flyerPage: number | null;
 }): Promise<ShoppingItem> {
-  const { user, storeId, sectionId, note, blob, dataUrl, mimeType, flyerId, flyerPage } = params;
+  const { user, storeId, sectionId, note, dataUrl, flyerId, flyerPage } = params;
   const itemId = makeId('snip');
   const now = Date.now();
-
-  if (user.isDemo || !db || !storage) {
-    const item: ShoppingItem = {
-      id: itemId,
-      storeId,
-      sectionId,
-      kind: 'snip',
-      note: note.trim(),
-      imageUrl: dataUrl,
-      storagePath: null,
-      flyerId,
-      flyerPage,
-      checked: false,
-      checkedAt: null,
-      createdAt: now,
-      createdBy: user.displayName,
-    };
-    const all = [item, ...readDemoItems()];
-    writeDemoItems(all);
-    return item;
-  }
-
-  const ext = mimeType === 'image/jpeg' ? 'jpg' : 'webp';
-  const storagePath = `snips/${HOUSEHOLD_ID}/${storeId}/${itemId}.${ext}`;
-  const storageRef = ref(storage, storagePath);
-
-  await uploadBytes(storageRef, blob, {
-    contentType: mimeType,
-    cacheControl: 'public, max-age=2592000',
-  });
-  const imageUrl = await getDownloadURL(storageRef);
 
   const item: ShoppingItem = {
     id: itemId,
@@ -416,8 +429,7 @@ export async function addSnipItem(params: {
     sectionId,
     kind: 'snip',
     note: note.trim(),
-    imageUrl,
-    storagePath,
+    imageUrl: dataUrl,
     flyerId,
     flyerPage,
     checked: false,
@@ -425,6 +437,11 @@ export async function addSnipItem(params: {
     createdAt: now,
     createdBy: user.displayName || user.email,
   };
+
+  if (user.isDemo || !db) {
+    writeDemoItems([item, ...readDemoItems()]);
+    return item;
+  }
 
   await setDoc(doc(db, 'households', HOUSEHOLD_ID, 'shoppingItems', itemId), item);
   return item;
@@ -447,7 +464,6 @@ export async function addTextItem(params: {
     kind: 'text',
     note: note.trim(),
     imageUrl: null,
-    storagePath: null,
     flyerId: null,
     flyerPage: null,
     checked: false,
@@ -465,10 +481,7 @@ export async function addTextItem(params: {
   return item;
 }
 
-export async function toggleShoppingItem(
-  user: AppUser,
-  item: ShoppingItem
-): Promise<void> {
+export async function toggleShoppingItem(user: AppUser, item: ShoppingItem): Promise<void> {
   const nextChecked = !item.checked;
   const nextCheckedAt = nextChecked ? Date.now() : null;
 
@@ -486,23 +499,13 @@ export async function toggleShoppingItem(
   });
 }
 
-export async function deleteShoppingItem(
-  user: AppUser,
-  item: ShoppingItem
-): Promise<void> {
+export async function deleteShoppingItem(user: AppUser, item: ShoppingItem): Promise<void> {
   if (user.isDemo || !db) {
     writeDemoItems(readDemoItems().filter((it) => it.id !== item.id));
     return;
   }
 
   await deleteDoc(doc(db, 'households', HOUSEHOLD_ID, 'shoppingItems', item.id));
-  if (item.storagePath && storage) {
-    try {
-      await deleteObject(ref(storage, item.storagePath));
-    } catch {
-      // Obrázek už mohl být smazán dříve
-    }
-  }
 }
 
 export async function clearCheckedItems(
@@ -524,12 +527,4 @@ export async function clearCheckedItems(
     batch.delete(doc(db, 'households', HOUSEHOLD_ID, 'shoppingItems', item.id));
   }
   await batch.commit();
-
-  if (storage) {
-    await Promise.allSettled(
-      targets
-        .filter((it) => Boolean(it.storagePath))
-        .map((it) => deleteObject(ref(storage!, it.storagePath!)))
-    );
-  }
 }

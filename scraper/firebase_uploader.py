@@ -3,16 +3,15 @@ from __future__ import annotations
 import json
 import os
 import time
-from urllib.parse import quote
-import uuid
 
 import firebase_admin
-from firebase_admin import credentials, firestore, storage
+from firebase_admin import credentials, firestore
 
 from scrapers.base import ScrapedFlyer, StoreScraper
+from scrapers.pdf_utils import bytes_to_data_url, make_cover_thumbnail_data_url
 
 
-def init_firebase(bucket_name: str) -> None:
+def init_firebase() -> None:
     if firebase_admin._apps:
         return
 
@@ -29,58 +28,47 @@ def init_firebase(bucket_name: str) -> None:
             "GOOGLE_APPLICATION_CREDENTIALS."
         )
 
-    firebase_admin.initialize_app(cred, {"storageBucket": bucket_name})
+    firebase_admin.initialize_app(cred)
 
 
-def _make_download_url(bucket_name: str, blob_path: str, token: str) -> str:
-    encoded = quote(blob_path, safe="")
-    return (
-        f"https://firebasestorage.googleapis.com/v0/b/{bucket_name}/o/"
-        f"{encoded}?alt=media&token={token}"
-    )
+def _delete_old_flyer(db, store_id: str, old_flyer_id: str) -> None:
+    """Smaže předchozí leták i jeho podkolekci `pages`, aby se šetřil bezplatný 1 GiB Firestore limit."""
+    old_ref = db.collection("stores").document(store_id).collection("flyers").document(old_flyer_id)
+    page_docs = list(old_ref.collection("pages").stream())
+    for i in range(0, len(page_docs), 400):
+        batch = db.batch()
+        for pdoc in page_docs[i : i + 400]:
+            batch.delete(pdoc.reference)
+        batch.commit()
+    old_ref.delete()
 
 
 def upload_flyer_to_firebase(
     scraper: StoreScraper,
     flyer: ScrapedFlyer,
-    bucket_name: str,
     force: bool = False,
 ) -> bool:
     """
-    Nahraje stránky letáku do Firebase Storage a zapíše metadata do Firestore.
+    Nahraje stránky letáku přímo do Firestore (podkolekce `pages/{001}`) – funguje 100 % zdarma
+    na Firebase Spark bez Firebase Storage a bez platební karty.
     Vrací True, pokud byl nahrán nový leták, nebo False, pokud už je aktuální (idempotence).
     """
-    init_firebase(bucket_name)
+    init_firebase()
     db = firestore.client()
-    bucket = storage.bucket(bucket_name)
 
     store_ref = db.collection("stores").document(flyer.store_id)
     existing = store_ref.get()
-    if existing.exists and not force:
+    prev_flyer_id: str | None = None
+    if existing.exists:
         active = (existing.to_dict() or {}).get("activeFlyer") or {}
-        if active.get("id") == flyer.flyer_id:
+        prev_flyer_id = active.get("id")
+        if prev_flyer_id == flyer.flyer_id and not force:
             print(f"[{flyer.store_id}] Leták {flyer.flyer_id} je již aktuální, přeskakuji.")
             return False
 
-    uploaded_pages = []
-    for page in flyer.pages:
-        padded = f"{page.page_number:03d}"
-        storage_path = f"flyers/{flyer.store_id}/{flyer.flyer_id}/page-{padded}.webp"
-        token = str(uuid.uuid4())
-        blob = bucket.blob(storage_path)
-        blob.metadata = {"firebaseStorageDownloadTokens": token}
-        blob.cache_control = "public, max-age=1209600"
-        blob.upload_from_string(page.image_bytes, content_type=page.mime_type)
-
-        uploaded_pages.append(
-            {
-                "pageNumber": page.page_number,
-                "imageUrl": _make_download_url(bucket_name, storage_path, token),
-                "storagePath": storage_path,
-                "width": page.width,
-                "height": page.height,
-            }
-        )
+    cover_url = (
+        make_cover_thumbnail_data_url(flyer.pages[0].image_bytes) if flyer.pages else ""
+    )
 
     now_ms = int(time.time() * 1000)
     summary = {
@@ -88,21 +76,34 @@ def upload_flyer_to_firebase(
         "title": flyer.title,
         "validFrom": flyer.valid_from,
         "validTo": flyer.valid_to,
-        "pageCount": len(uploaded_pages),
-        "coverUrl": uploaded_pages[0]["imageUrl"] if uploaded_pages else "",
+        "pageCount": len(flyer.pages),
+        "coverUrl": cover_url,
         "source": flyer.source,
         "updatedAt": now_ms,
     }
 
-    flyer_doc = {
-        **summary,
-        "storeId": flyer.store_id,
-        "sourceUrl": flyer.source_url,
-        "pages": uploaded_pages,
-        "createdAt": now_ms,
-    }
+    flyer_ref = store_ref.collection("flyers").document(flyer.flyer_id)
+    flyer_ref.set(
+        {
+            **summary,
+            "storeId": flyer.store_id,
+            "sourceUrl": flyer.source_url,
+            "createdAt": now_ms,
+        }
+    )
 
-    store_ref.collection("flyers").document(flyer.flyer_id).set(flyer_doc)
+    # Každá stránka = samostatný dokument v podkolekci `pages` (< 1 MiB)
+    for page in flyer.pages:
+        padded = f"{page.page_number:03d}"
+        flyer_ref.collection("pages").document(padded).set(
+            {
+                "pageNumber": page.page_number,
+                "imageUrl": bytes_to_data_url(page.image_bytes, page.mime_type),
+                "width": page.width,
+                "height": page.height,
+            }
+        )
+
     store_ref.set(
         {
             "id": scraper.store_id,
@@ -114,5 +115,12 @@ def upload_flyer_to_firebase(
         },
         merge=True,
     )
-    print(f"[{flyer.store_id}] Nahráno {len(uploaded_pages)} stránek -> {flyer.flyer_id}")
+
+    if prev_flyer_id and prev_flyer_id != flyer.flyer_id:
+        try:
+            _delete_old_flyer(db, flyer.store_id, prev_flyer_id)
+        except Exception as exc:
+            print(f"[{flyer.store_id}] Pozn.: starý leták {prev_flyer_id} se nepodařilo smazat: {exc}")
+
+    print(f"[{flyer.store_id}] Nahráno {len(flyer.pages)} stránek do Firestore -> {flyer.flyer_id}")
     return True

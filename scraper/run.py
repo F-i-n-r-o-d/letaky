@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import argparse
 from datetime import date, timedelta
-import os
 from pathlib import Path
 import sys
 
@@ -21,7 +20,7 @@ def save_dry_run(flyer: ScrapedFlyer, out_dir: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="Pipeline pro stahování a import akčních letáků do Firebase."
+        description="Pipeline pro stahování a import akčních letáků do Firestore (Firebase Spark)."
     )
     parser.add_argument(
         "--stores",
@@ -45,7 +44,7 @@ def main() -> int:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Nenahrává do Firebase; uloží vygenerované WebP stránky do scraper/output/.",
+        help="Nenahrává do Firestore; uloží vygenerované WebP stránky do scraper/output/.",
     )
     parser.add_argument(
         "--force",
@@ -53,11 +52,6 @@ def main() -> int:
         help="Vynutí přepsání i když má leták stejné ID.",
     )
     args = parser.parse_args()
-
-    bucket = os.getenv("FIREBASE_STORAGE_BUCKET", "").strip()
-    if not args.dry_run and not bucket:
-        print("CHYBA: Nastavte proměnnou FIREBASE_STORAGE_BUCKET nebo použijte --dry-run.", file=sys.stderr)
-        return 2
 
     # Manuální fallback z lokálního PDF nebo složky obrázků
     if args.manual_pdf or args.manual_images_dir:
@@ -98,7 +92,7 @@ def main() -> int:
         else:
             from firebase_uploader import upload_flyer_to_firebase
 
-            upload_flyer_to_firebase(scraper, flyer, bucket_name=bucket, force=args.force)
+            upload_flyer_to_firebase(scraper, flyer, force=args.force)
         return 0
 
     # Automatizovaný režim přes StoreScraper
@@ -113,7 +107,7 @@ def main() -> int:
             else:
                 from firebase_uploader import upload_flyer_to_firebase
 
-                upload_flyer_to_firebase(scraper, flyer, bucket_name=bucket, force=args.force)
+                upload_flyer_to_firebase(scraper, flyer, force=args.force)
         except Exception as exc:
             had_error = True
             print(f"[{store_id}] CHYBA: {exc}", file=sys.stderr)

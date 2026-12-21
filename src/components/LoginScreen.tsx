@@ -76,7 +76,7 @@ export function LoginScreen({ auth }: LoginScreenProps) {
         </div>
 
         <p className="mt-6 text-center text-[11px] text-slate-400 dark:text-slate-500">
-          Přístup je chráněn Google přihlášením a allowlistem v Firestore &amp; Storage Rules.
+          Přístup je chráněn Google přihlášením a allowlistem ve Firestore Security Rules.
         </p>
       </div>
     </div>

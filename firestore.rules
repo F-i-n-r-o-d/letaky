@@ -3,7 +3,7 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
     // Allowlist povolených e-mailů (vše malými písmeny!)
-    // Po nasazení upravte na reálné Google e-maily vaší rodiny/přátel.
+    // Upravte na reálné Google e-maily vaší rodiny/přátel.
     function allowedEmails() {
       return [
         'ja@example.com',
@@ -18,17 +18,21 @@ service cloud.firestore {
         && request.auth.token.email.lower() in allowedEmails();
     }
 
-    // Obchody a metadata letáků (čtení i manuální nahrání povolenými uživateli;
-    // scraper přes Firebase Admin SDK obchází pravidla automaticky)
+    // Obchody, metadata letáků a jednotlivé stránky v podkolekci `pages`
+    // (scraper přes Firebase Admin SDK obchází pravidla automaticky)
     match /stores/{storeId} {
       allow read, write: if isAllowedUser();
 
       match /flyers/{flyerId} {
         allow read, write: if isAllowedUser();
+
+        match /pages/{pageId} {
+          allow read, write: if isAllowedUser();
+        }
       }
     }
 
-    // Sdílené nákupní seznamy a vlastní pořadí sekcí pro každou domácnost
+    // Sdílené nákupní seznamy (včetně výřezů) a vlastní pořadí sekcí pro každou domácnost
     match /households/{householdId} {
       allow read, write: if isAllowedUser();
 

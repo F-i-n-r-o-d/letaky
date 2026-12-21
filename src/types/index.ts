@@ -9,8 +9,7 @@ export interface StoreSection {
 
 export interface FlyerPage {
   pageNumber: number;
-  imageUrl: string;
-  storagePath?: string;
+  imageUrl: string; // Data URL (data:image/webp;base64,...) uložený ve Firestore podkolekci pages
   width: number;
   height: number;
 }
@@ -21,7 +20,7 @@ export interface FlyerSummary {
   validFrom: string; // YYYY-MM-DD
   validTo: string;   // YYYY-MM-DD
   pageCount: number;
-  coverUrl: string;
+  coverUrl: string;  // Malý WebP náhled titulní strany (~15–30 KB)
   source: 'scraper' | 'manual' | 'demo';
   updatedAt: number;
 }
@@ -54,8 +53,7 @@ export interface ShoppingItem {
   sectionId: string;
   kind: 'snip' | 'text';
   note: string;
-  imageUrl: string | null;
-  storagePath: string | null;
+  imageUrl: string | null; // Data URL výřezu uložený přímo ve Firestore dokumentu
   flyerId: string | null;
   flyerPage: number | null;
   checked: boolean;
