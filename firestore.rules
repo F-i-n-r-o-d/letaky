@@ -1,12 +1,23 @@
 rules_version = '2';
 
+/*
+const firebaseConfig = {
+  apiKey: "AIzaSyDF0dm-vkRHLEG7mNyqJ5kAsCmn8jhTcqw",
+  authDomain: "moje-letaky-9a1d3.firebaseapp.com",
+  projectId: "moje-letaky-9a1d3",
+  storageBucket: "moje-letaky-9a1d3.firebasestorage.app",
+  messagingSenderId: "10260197590",
+  appId: "1:10260197590:web:2b23ac395f97760be61977"
+};
+*/
+
 service cloud.firestore {
   match /databases/{database}/documents {
     // Allowlist povolených e-mailů (vše malými písmeny!)
     // Upravte na reálné Google e-maily vaší rodiny/přátel.
     function allowedEmails() {
       return [
-        'ja@example.com',
+        'paslermiroslav@gmail.com',
         'manzelka@example.com'
       ];
     }
