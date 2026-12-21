@@ -76,15 +76,15 @@ def render_pdf_bytes_to_webp(
     Převede PDF leták na ostré WebP stránky pomocí PyMuPDF (fitz).
     Velikost každé stránky je hlídaná pod 600 KB pro bezpečné uložení přímo do Firestore.
     """
-    import fitz  # PyMuPDF
+    import pymupdf
     from PIL import Image
 
     pages: list[ScrapedPage] = []
-    with fitz.open(stream=pdf_bytes, filetype="pdf") as doc:
+    with pymupdf.open(stream=pdf_bytes, filetype="pdf") as doc:
         for idx, page in enumerate(doc, start=1):
             rect = page.rect
             scale = min(2.2, target_width / max(1.0, rect.width))
-            mat = fitz.Matrix(scale, scale)
+            mat = pymupdf.Matrix(scale, scale)
             pix = page.get_pixmap(matrix=mat, alpha=False)
 
             img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)

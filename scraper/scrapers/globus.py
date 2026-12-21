@@ -56,20 +56,20 @@ class _GlobusLinkParser(HTMLParser):
             self._block_stack.pop()
 
 
-def extract_globus_pardubice_pdf(html: str, base_url: str) -> tuple[str | None, str | None, str | None]:
-    """
-    Z oficiální stránky Globus Pardubice (`globus.cz/pardubice/letaky`) vyhledá odkaz na PDF
-    hlavního akčního letáku a volitelně vyparsuje platnost (valid_from, valid_to).
-    """
+def find_globus_pdf_candidates(html: str, base_url: str) -> list[tuple[int, str, str]]:
     parser = _GlobusLinkParser()
     parser.feed(html)
     candidates: list[tuple[int, str, str]] = []
+    seen: set[str] = set()
 
     for href, link_text, parent_text in parser.links:
         full_url = urljoin(base_url, href)
         lower_url = full_url.lower()
+        if full_url in seen:
+            continue
         if ".pdf" not in lower_url and "stahnout" not in lower_url and "download" not in lower_url:
             continue
+        seen.add(full_url)
 
         context = f"{link_text} {parent_text} {lower_url}".lower()
 
@@ -80,14 +80,25 @@ def extract_globus_pardubice_pdf(html: str, base_url: str) -> tuple[str | None, 
             score += 6
         if "hlavni" in context or "hlavní" in context or "akcni letak" in context or "akční leták" in context:
             score += 5
-        if "katalog" in context or "restaurace" in context or "kavarna" in context:
-            score -= 4
+        if "katalog" in context or "restaurace" in context or "kavarna" in context or "kavárna" in context:
+            score -= 6
+        if "vikend" in context or "víkend" in context or "recepty" in context or "vino" in context or "víno" in context:
+            score -= 3
         candidates.append((score, full_url, parent_text))
 
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates
+
+
+def extract_globus_pardubice_pdf(html: str, base_url: str) -> tuple[str | None, str | None, str | None]:
+    """
+    Z oficiální stránky Globus Pardubice (`globus.cz/pardubice/letaky`) vyhledá odkaz na PDF
+    hlavního akčního letáku a volitelně vyparsuje platnost (valid_from, valid_to).
+    """
+    candidates = find_globus_pdf_candidates(html, base_url)
     if not candidates:
         return None, None, None
 
-    candidates.sort(key=lambda item: item[0], reverse=True)
     _, best_url, best_context = candidates[0]
 
     valid_from: str | None = None
@@ -114,27 +125,34 @@ class GlobusPardubiceScraper(StoreScraper):
 
     landing_url = "https://www.globus.cz/pardubice/letaky"
 
-    def fetch_current_flyer(self) -> ScrapedFlyer:
+    def fetch_current_flyer(self, url_override: str | None = None) -> ScrapedFlyer:
         import httpx
 
-        override_pdf = os.getenv("GLOBUS_PARDUBICE_PDF_URL", "").strip()
+        env_override = os.getenv("GLOBUS_PARDUBICE_PDF_URL", "").strip()
+        target_url = env_override or (url_override or "").strip() or self.landing_url
+        print(f"[{self.store_id}] Zdrojová URL: {target_url}")
 
         with httpx.Client(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=40.0) as client:
-            pdf_url = override_pdf
             valid_from: str | None = None
             valid_to: str | None = None
 
-            if not pdf_url:
-                resp = client.get(self.landing_url)
+            if target_url.lower().split("?")[0].endswith(".pdf"):
+                pdf_url = target_url
+            else:
+                resp = client.get(target_url)
                 resp.raise_for_status()
+                candidates = find_globus_pdf_candidates(resp.text, str(resp.url))
+                for score, cand_url, _ in candidates[:5]:
+                    print(f"[{self.store_id}] Kandidát (skóre {score}): {cand_url}")
                 pdf_url, valid_from, valid_to = extract_globus_pardubice_pdf(resp.text, str(resp.url))
 
             if not pdf_url:
                 raise RuntimeError(
-                    "Na https://www.globus.cz/pardubice/letaky se nepodařilo najít PDF odkaz. "
-                    "Nastavte GLOBUS_PARDUBICE_PDF_URL nebo nahrajte PDF ručně v aplikaci."
+                    f"Na {target_url} se nepodařilo najít PDF odkaz. "
+                    "Vlož přímou URL PDF v aplikaci (Pořadí uliček -> Zdrojová URL) nebo nahraj PDF ručně."
                 )
 
+            print(f"[{self.store_id}] Vybrané PDF: {pdf_url}")
             pdf_resp = client.get(pdf_url)
             pdf_resp.raise_for_status()
 

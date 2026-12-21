@@ -31,6 +31,19 @@ def init_firebase() -> None:
     firebase_admin.initialize_app(cred)
 
 
+def get_store_scraper_url(store_id: str) -> str | None:
+    """Načte uživatelem nastavenou zdrojovou URL letáku z Firestore `stores/{storeId}.scraperUrl`."""
+    init_firebase()
+    db = firestore.client()
+    snap = db.collection("stores").document(store_id).get()
+    if not snap.exists:
+        return None
+    url = (snap.to_dict() or {}).get("scraperUrl")
+    if isinstance(url, str) and url.strip():
+        return url.strip()
+    return None
+
+
 def _delete_old_flyer(db, store_id: str, old_flyer_id: str) -> None:
     """Smaže předchozí leták i jeho podkolekci `pages`, aby se šetřil bezplatný 1 GiB Firestore limit."""
     old_ref = db.collection("stores").document(store_id).collection("flyers").document(old_flyer_id)

@@ -49,9 +49,14 @@ class _LinkAndIframeParser(HTMLParser):
             self._current_text = []
 
 
+def _is_direct_flyer_url(url: str) -> bool:
+    lower = url.lower().split("?")[0]
+    return "publitas.com" in lower or lower.endswith(".pdf")
+
+
 def extract_albert_hypermarket_source(html: str, base_url: str) -> str | None:
     """
-    Z HTML stránky albert.cz/letaky najde primární URL aktuálního letáku pro Hypermarket:
+    Z HTML stránky albert.cz/aktualni-letaky najde primární URL aktuálního letáku pro Hypermarket:
     1) Odkaz/iframe na Publitas publikaci obsahující 'hypermarket' (nebo první Publitas odkaz).
     2) Případný přímý PDF odkaz pro hypermarket.
     """
@@ -73,9 +78,9 @@ def extract_albert_hypermarket_source(html: str, base_url: str) -> str | None:
             continue
 
         score = 0
-        if "hypermarket" in context_text or "-hm-" in context_text:
+        if "hypermarket" in context_text or "-hm-" in context_text or "/hm" in context_text:
             score += 10
-        if "supermarket" in context_text:
+        if "supermarket" in context_text or "-sm-" in context_text:
             score -= 5
         if is_publitas:
             score += 3
@@ -83,7 +88,7 @@ def extract_albert_hypermarket_source(html: str, base_url: str) -> str | None:
             score += 2
         candidates.append((score, full_url))
 
-    # Záloha: Publitas URL zapsaná v inline JSON/skriptu
+    # Záloha: Publitas URL zapsaná v inline JSON/skriptu (např. __NEXT_DATA__)
     for match in PUBLITAS_URL_RE.findall(html):
         score = 10 if "hypermarket" in match.lower() or "hm" in match.lower() else 1
         candidates.append((score, match))
@@ -95,10 +100,27 @@ def extract_albert_hypermarket_source(html: str, base_url: str) -> str | None:
     return candidates[0][1]
 
 
+def extract_albert_hypermarket_subpage(html: str, base_url: str) -> str | None:
+    """
+    Pokud vstupní stránka (např. albert.cz/aktualni-letaky) neobsahuje Publitas přímo,
+    ale vede odkazem na podstránku pro Hypermarket, vrátí její URL.
+    """
+    parser = _LinkAndIframeParser()
+    parser.feed(html)
+    for raw_url, label in parser.items:
+        if not raw_url or raw_url.startswith("#"):
+            continue
+        full_url = urljoin(base_url, raw_url)
+        context = f"{label} {full_url}".lower()
+        if "albert.cz" in full_url.lower() and "hypermarket" in context and "letak" in context:
+            if full_url.rstrip("/") != base_url.rstrip("/"):
+                return full_url
+    return None
+
+
 def extract_publitas_page_urls(spreads_payload: list | dict) -> list[str]:
     """
     Extrahuje seřazený seznam URL obrázků jednotlivých stránek z Publitas `spreads.json`.
-    Publitas typicky vrací pole spreadů, každý má `pages` s klíči `images.at1600` / `images.at1200` / `image`.
     """
     spreads = spreads_payload if isinstance(spreads_payload, list) else spreads_payload.get("spreads", [])
     urls: list[str] = []
@@ -128,26 +150,39 @@ class AlbertHypermarketScraper(StoreScraper):
     subtitle = "Celorepublikový týdenní leták"
     brand_color = "#0085CA"
 
-    landing_url = "https://www.albert.cz/letaky"
+    landing_url = "https://www.albert.cz/aktualni-letaky"
 
-    def fetch_current_flyer(self) -> ScrapedFlyer:
+    def fetch_current_flyer(self, url_override: str | None = None) -> ScrapedFlyer:
         import httpx
 
-        override_url = os.getenv("ALBERT_FLYER_URL", "").strip()
+        env_override = os.getenv("ALBERT_FLYER_URL", "").strip()
+        target_url = env_override or (url_override or "").strip() or self.landing_url
+        print(f"[{self.store_id}] Zdrojová URL: {target_url}")
 
         with httpx.Client(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=30.0) as client:
-            source_url = override_url
-            if not source_url:
-                resp = client.get(self.landing_url)
+            if _is_direct_flyer_url(target_url):
+                source_url = target_url
+            else:
+                resp = client.get(target_url)
                 resp.raise_for_status()
                 source_url = extract_albert_hypermarket_source(resp.text, str(resp.url))
 
+                # 2. krok: pokud na landing page byl jen odkaz na podstránku Hypermarketu
+                if not source_url:
+                    subpage = extract_albert_hypermarket_subpage(resp.text, str(resp.url))
+                    if subpage:
+                        print(f"[{self.store_id}] Následuji podstránku Hypermarketu: {subpage}")
+                        sub_resp = client.get(subpage)
+                        sub_resp.raise_for_status()
+                        source_url = extract_albert_hypermarket_source(sub_resp.text, str(sub_resp.url))
+
             if not source_url:
                 raise RuntimeError(
-                    "Na https://www.albert.cz/letaky se nepodařilo najít odkaz na Publitas ani PDF. "
-                    "Nastavte ALBERT_FLYER_URL nebo použijte ruční import PDF."
+                    f"Na {target_url} se nepodařilo najít odkaz na Publitas ani PDF. "
+                    "Vlož přímou URL letáku v aplikaci (Pořadí uliček -> Zdrojová URL) nebo nahraj PDF ručně."
                 )
 
+            print(f"[{self.store_id}] Nalezen zdroj letáku: {source_url}")
             today = date.today()
             valid_from = today.isoformat()
             valid_to = (today + timedelta(days=6)).isoformat()
@@ -169,7 +204,6 @@ class AlbertHypermarketScraper(StoreScraper):
 
             # Varianta B: Publitas publikace -> spreads.json
             clean_base = source_url.split("#")[0].split("?")[0].rstrip("/")
-            # Odstraníme případný suffix `/page/1`
             clean_base = re.sub(r"/page/\d+$", "", clean_base)
             spreads_url = f"{clean_base}/spreads.json"
 

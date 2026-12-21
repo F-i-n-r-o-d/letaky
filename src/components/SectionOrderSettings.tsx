@@ -1,19 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
   Check,
   GripVertical,
+  Link2,
   Plus,
   RotateCcw,
+  Save,
   Trash2,
 } from 'lucide-react';
 import { getStoreDefinition, MVP_STORES } from '../config/stores';
-import { saveStoreSections } from '../lib/dataService';
-import type { AppUser, StoreId, StoreSection } from '../types';
+import { saveStoreScraperUrl, saveStoreSections } from '../lib/dataService';
+import type { AppUser, StoreId, StoreRecord, StoreSection } from '../types';
 
 interface SectionOrderSettingsProps {
   user: AppUser;
+  stores: StoreRecord[];
   selectedStoreId: StoreId;
   onSelectStore: (storeId: StoreId) => void;
   sectionsByStore: Record<StoreId, StoreSection[]>;
@@ -23,16 +26,27 @@ const QUICK_EMOJIS = ['🥦', '🥖', '🥩', '🧀', '🍝', '🧊', '🥤', '�
 
 export function SectionOrderSettings({
   user,
+  stores,
   selectedStoreId,
   onSelectStore,
   sectionsByStore,
 }: SectionOrderSettingsProps) {
   const sections = sectionsByStore[selectedStoreId] ?? [];
+  const activeStore = stores.find((s) => s.id === selectedStoreId) ?? getStoreDefinition(selectedStoreId);
+  const currentSavedUrl =
+    (stores.find((s) => s.id === selectedStoreId)?.scraperUrl ?? '') || activeStore.officialFlyerUrl;
+
   const [dragIndex, setDragIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
   const [newName, setNewName] = useState('');
   const [newEmoji, setNewEmoji] = useState('🛒');
   const [savedNotice, setSavedNotice] = useState(false);
+  const [scraperUrlInput, setScraperUrlInput] = useState(currentSavedUrl);
+  const [savingUrl, setSavingUrl] = useState(false);
+
+  useEffect(() => {
+    setScraperUrlInput(currentSavedUrl);
+  }, [selectedStoreId, currentSavedUrl]);
 
   const persist = async (next: StoreSection[]) => {
     await saveStoreSections(user, selectedStoreId, next);
@@ -275,6 +289,64 @@ export function SectionOrderSettings({
           Obnovit výchozí pořadí
         </button>
       </div>
+
+      {/* Zdrojová URL letáku uložená ve Firestore (sdílená pro všechny + čte ji GitHub Actions scraper) */}
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          setSavingUrl(true);
+          try {
+            await saveStoreScraperUrl(user, selectedStoreId, scraperUrlInput);
+            setSavedNotice(true);
+            window.setTimeout(() => setSavedNotice(false), 1800);
+          } finally {
+            setSavingUrl(false);
+          }
+        }}
+        className="mt-8 rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 space-y-3"
+      >
+        <div className="flex items-center gap-2">
+          <Link2 className="w-4 h-4 text-emerald-500 shrink-0" />
+          <p className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            Zdrojová URL pro automatické stahování ({activeStore.shortName})
+          </p>
+        </div>
+        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+          Když obchod změní adresu letáků (nebo sem vložíš přímý odkaz na PDF / Publitas), stačí ji
+          změnit tady – GitHub Actions scraper si ji načte přímo z Firestore bez zásahu do kódu.
+        </p>
+
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="url"
+            value={scraperUrlInput}
+            onChange={(e) => setScraperUrlInput(e.target.value)}
+            placeholder={activeStore.officialFlyerUrl}
+            className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+          />
+          <button
+            type="submit"
+            disabled={savingUrl}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 hover:opacity-90 disabled:opacity-50 font-bold px-4 py-2.5 text-sm cursor-pointer transition shrink-0"
+          >
+            <Save className="w-4 h-4" />
+            Uložit URL
+          </button>
+        </div>
+
+        {scraperUrlInput !== activeStore.officialFlyerUrl && (
+          <button
+            type="button"
+            onClick={() => {
+              setScraperUrlInput(activeStore.officialFlyerUrl);
+              void saveStoreScraperUrl(user, selectedStoreId, '');
+            }}
+            className="text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+          >
+            Vrátit výchozí ({activeStore.officialFlyerUrl})
+          </button>
+        )}
+      </form>
     </div>
   );
 }

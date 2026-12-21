@@ -208,6 +208,7 @@ export function App() {
         {activeTab === 'settings' && (
           <SectionOrderSettings
             user={user}
+            stores={stores}
             selectedStoreId={selectedStoreId}
             onSelectStore={setSelectedStoreId}
             sectionsByStore={sectionsByStore}

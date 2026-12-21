@@ -32,6 +32,7 @@ import type { RenderedPageAsset } from './pdfImport';
 // ============================================================================
 const DEMO_ITEMS_KEY = 'letaky-demo-items-v1';
 const DEMO_SECTIONS_KEY = 'letaky-demo-sections-v1';
+const DEMO_URLS_KEY = 'letaky-demo-urls-v1';
 const DEMO_EVENT = 'letaky-demo-update';
 
 const demoUploadedFlyers = new Map<StoreId, FlyerDocument>();
@@ -68,6 +69,20 @@ function writeDemoSectionsMap(map: Record<string, StoreSection[]>) {
   emitDemoChange();
 }
 
+function readDemoUrlsMap(): Record<string, string> {
+  try {
+    const raw = window.localStorage.getItem(DEMO_URLS_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeDemoUrlsMap(map: Record<string, string>) {
+  window.localStorage.setItem(DEMO_URLS_KEY, JSON.stringify(map));
+  emitDemoChange();
+}
+
 function makeId(prefix: string): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
     return `${prefix}-${crypto.randomUUID().slice(0, 12)}`;
@@ -83,8 +98,9 @@ export function subscribeStores(
   user: AppUser,
   onChange: (stores: StoreRecord[]) => void
 ): () => void {
-  const buildDemoStores = (): StoreRecord[] =>
-    MVP_STORES.map((def) => {
+  const buildDemoStores = (): StoreRecord[] => {
+    const urlMap = readDemoUrlsMap();
+    return MVP_STORES.map((def) => {
       const flyer = demoUploadedFlyers.get(def.id) ?? getDemoFlyer(def.id);
       const summary: FlyerSummary = {
         id: flyer.id,
@@ -96,8 +112,9 @@ export function subscribeStores(
         source: flyer.source,
         updatedAt: flyer.updatedAt,
       };
-      return { ...def, activeFlyer: summary };
+      return { ...def, activeFlyer: summary, scraperUrl: urlMap[def.id] || undefined };
     });
+  };
 
   if (user.isDemo || !db) {
     onChange(buildDemoStores());
@@ -119,6 +136,7 @@ export function subscribeStores(
         return {
           ...def,
           activeFlyer: remote?.activeFlyer ?? null,
+          scraperUrl: remote?.scraperUrl || undefined,
         };
       });
       onChange(merged);
@@ -127,6 +145,38 @@ export function subscribeStores(
       console.error('Chyba při načítání obchodů z Firestore:', err);
       onChange(MVP_STORES.map((def) => ({ ...def, activeFlyer: null })));
     }
+  );
+}
+
+export async function saveStoreScraperUrl(
+  user: AppUser,
+  storeId: StoreId,
+  scraperUrl: string
+): Promise<void> {
+  const cleaned = scraperUrl.trim();
+  if (user.isDemo || !db) {
+    const current = readDemoUrlsMap();
+    if (cleaned) {
+      current[storeId] = cleaned;
+    } else {
+      delete current[storeId];
+    }
+    writeDemoUrlsMap(current);
+    return;
+  }
+
+  const storeDef = getStoreDefinition(storeId);
+  await setDoc(
+    doc(db, 'stores', storeId),
+    {
+      id: storeDef.id,
+      name: storeDef.name,
+      subtitle: storeDef.subtitle,
+      brandColor: storeDef.brandColor,
+      scraperUrl: cleaned || null,
+      updatedAt: Date.now(),
+    },
+    { merge: true }
   );
 }
 

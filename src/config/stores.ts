@@ -34,7 +34,7 @@ export const MVP_STORES: StoreDefinition[] = [
     brandColor: '#0085CA',
     badgeClasses: 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border-sky-500/30',
     defaultSections: DEFAULT_SECTIONS_ALBERT,
-    officialFlyerUrl: 'https://www.albert.cz/letaky',
+    officialFlyerUrl: 'https://www.albert.cz/aktualni-letaky',
   },
   {
     id: 'globus-pardubice',

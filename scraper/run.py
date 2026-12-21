@@ -100,8 +100,14 @@ def main() -> int:
     for store_id in args.stores:
         try:
             scraper = get_scraper(store_id)
+            configured_url: str | None = None
+            if not args.dry_run:
+                from firebase_uploader import get_store_scraper_url
+
+                configured_url = get_store_scraper_url(store_id)
+
             print(f"[{store_id}] Stahuji aktuální leták…")
-            flyer = scraper.fetch_current_flyer()
+            flyer = scraper.fetch_current_flyer(url_override=configured_url)
             if args.dry_run:
                 save_dry_run(flyer, Path(__file__).parent / "output")
             else:

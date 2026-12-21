@@ -163,9 +163,9 @@ export function HomeStores({
                       Nahrát PDF
                     </button>
 
-                    {store.officialFlyerUrl && (
+                    {(store.scraperUrl || store.officialFlyerUrl) && (
                       <a
-                        href={store.officialFlyerUrl}
+                        href={store.scraperUrl || store.officialFlyerUrl}
                         target="_blank"
                         rel="noreferrer"
                         className="inline-flex items-center gap-1 rounded-xl px-2.5 py-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 transition"

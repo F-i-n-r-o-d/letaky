@@ -8,7 +8,11 @@ SCRAPER_DIR = Path(__file__).resolve().parents[1]
 if str(SCRAPER_DIR) not in sys.path:
     sys.path.insert(0, str(SCRAPER_DIR))
 
-from scrapers.albert import extract_albert_hypermarket_source, extract_publitas_page_urls
+from scrapers.albert import (
+    extract_albert_hypermarket_source,
+    extract_albert_hypermarket_subpage,
+    extract_publitas_page_urls,
+)
 from scrapers.base import make_stable_flyer_id
 from scrapers.globus import extract_globus_pardubice_pdf
 from scrapers.registry import SCRAPER_REGISTRY, get_scraper
@@ -28,11 +32,21 @@ class TestScraperParsers(unittest.TestCase):
           <a href="https://view.publitas.com/albert-ceska-republika/letak-hypermarket-w48">Hypermarket leták</a>
         </body></html>
         """
-        found = extract_albert_hypermarket_source(html, "https://www.albert.cz/letaky")
+        found = extract_albert_hypermarket_source(html, "https://www.albert.cz/aktualni-letaky")
         self.assertEqual(
             found,
             "https://view.publitas.com/albert-ceska-republika/letak-hypermarket-w48",
         )
+
+    def test_albert_subpage_discovery(self) -> None:
+        html = """
+        <html><body>
+          <a href="/aktualni-letaky/supermarket">Leták Supermarket</a>
+          <a href="/aktualni-letaky/hypermarket">Leták Hypermarket</a>
+        </body></html>
+        """
+        sub = extract_albert_hypermarket_subpage(html, "https://www.albert.cz/aktualni-letaky")
+        self.assertEqual(sub, "https://www.albert.cz/aktualni-letaky/hypermarket")
 
     def test_publitas_spreads_extraction(self) -> None:
         payload = [

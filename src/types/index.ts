@@ -45,6 +45,7 @@ export interface StoreDefinition {
 
 export interface StoreRecord extends StoreDefinition {
   activeFlyer: FlyerSummary | null;
+  scraperUrl?: string;
 }
 
 export interface ShoppingItem {

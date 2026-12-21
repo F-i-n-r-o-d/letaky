@@ -44,6 +44,6 @@ class StoreScraper(ABC):
     brand_color: str
 
     @abstractmethod
-    def fetch_current_flyer(self) -> ScrapedFlyer:
+    def fetch_current_flyer(self, url_override: str | None = None) -> ScrapedFlyer:
         """Stáhne aktuální leták obchodu a vrátí jej jako sérii optimalizovaných obrázků stránek."""
         raise NotImplementedError
