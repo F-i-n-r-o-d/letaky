@@ -92,9 +92,17 @@ export function App() {
               <Scissors className="w-4 h-4" />
             </span>
             <div className="text-left leading-tight">
-              <span className="font-bold text-sm sm:text-base tracking-tight block">
-                Sub-Leták
-              </span>
+              <div className="flex items-center gap-1.5">
+                <span className="font-bold text-sm sm:text-base tracking-tight">
+                  Sub-Leták
+                </span>
+                <span
+                  className="rounded-md border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono font-semibold text-slate-500 dark:text-slate-400 leading-none"
+                  title={`Verze aplikace v${__APP_VERSION__}`}
+                >
+                  v{__APP_VERSION__}
+                </span>
+              </div>
               {user.isDemo && (
                 <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
                   Demo režim

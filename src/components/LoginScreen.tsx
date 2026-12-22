@@ -176,6 +176,9 @@ export function LoginScreen({ auth }: LoginScreenProps) {
         <p className="mt-6 text-center text-[11px] text-slate-400 dark:text-slate-500">
           Přihlášení zůstává v prohlížeči trvale uloženo. Přístup hlídá allowlist ve Firestore Rules.
         </p>
+        <p className="mt-2 text-center text-[10px] font-mono text-slate-400/80 dark:text-slate-600">
+          v{__APP_VERSION__}
+        </p>
       </div>
     </div>
   );
