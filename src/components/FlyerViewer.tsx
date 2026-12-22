@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   Columns2,
+  GalleryVertical,
   Loader2,
   RotateCcw,
   Scissors,
@@ -32,6 +34,8 @@ interface FlyerViewerProps {
   flyerReloadToken: number;
 }
 
+type ReadingMode = 'scroll' | 'paged';
+
 const MIN_ZOOM = 1;
 const MAX_ZOOM = 2.5;
 const ZOOM_STEP = 0.25;
@@ -51,12 +55,21 @@ export function FlyerViewer({
 
   const [flyer, setFlyer] = useState<FlyerDocument | null>(null);
   const [loading, setLoading] = useState(true);
+  // Výchozí zobrazení: všechny stránky pod sebou (continuous scroll)
+  const [readingMode, setReadingMode] = useState<ReadingMode>('scroll');
   const [pageIndex, setPageIndex] = useState(0);
   const [spreadMode, setSpreadMode] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth >= 1024 : false
   );
   const [zoom, setZoom] = useState(1);
   const [snipMode, setSnipMode] = useState(false);
+
+  // Sledování pozice ve scroll režimu
+  const [scrollProgress, setScrollProgress] = useState(0);
+  const [visiblePageNum, setVisiblePageNum] = useState(1);
+  const pagesContainerRef = useRef<HTMLDivElement>(null);
+  const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
+  const paginationBtnRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
   const [pendingCrop, setPendingCrop] = useState<{
     result: CroppedResult;
@@ -79,6 +92,9 @@ export function FlyerViewer({
         if (!active) return;
         setFlyer(doc);
         setPageIndex(0);
+        setVisiblePageNum(1);
+        setScrollProgress(0);
+        window.scrollTo({ top: 0 });
       })
       .catch((err) => {
         if (!active) return;
@@ -94,7 +110,8 @@ export function FlyerViewer({
   }, [user, storeId, activeFlyerId, flyerReloadToken, showToast]);
 
   const totalPages = flyer?.pages.length ?? 0;
-  const step = spreadMode && zoom === 1 ? 2 : 1;
+  const effectiveTwoCol = spreadMode && zoom === 1;
+  const step = effectiveTwoCol ? 2 : 1;
 
   const goPrev = useCallback(() => {
     setPageIndex((i) => Math.max(0, i - step));
@@ -108,30 +125,116 @@ export function FlyerViewer({
     });
   }, [step, totalPages]);
 
-  // Klávesové zkratky (šipky pro listování, Esc pro ukončení výřezu)
+  const jumpToPage = useCallback(
+    (zeroBasedIndex: number) => {
+      if (totalPages === 0) return;
+      const clamped = Math.max(0, Math.min(totalPages - 1, zeroBasedIndex));
+      setPageIndex(clamped);
+      setVisiblePageNum(clamped + 1);
+
+      if (readingMode === 'scroll') {
+        const el = pageRefs.current.get(clamped + 1);
+        if (el) {
+          const y = el.getBoundingClientRect().top + window.scrollY - 140;
+          window.scrollTo({ top: Math.max(0, y), behavior: 'smooth' });
+        }
+      } else {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    [readingMode, totalPages]
+  );
+
+  // Sledování scroll progress baru a aktuálně viditelné stránky v režimu "Vše"
+  useEffect(() => {
+    if (readingMode !== 'scroll' || totalPages === 0) return;
+
+    let rafId = 0;
+    const updateScrollState = () => {
+      rafId = 0;
+      const container = pagesContainerRef.current;
+      if (!container) return;
+
+      const rect = container.getBoundingClientRect();
+      const totalScrollable = Math.max(1, container.scrollHeight - window.innerHeight + 160);
+      const scrolled = Math.max(0, -(rect.top - 130));
+      const pct = Math.min(100, Math.max(0, (scrolled / totalScrollable) * 100));
+      setScrollProgress(pct);
+
+      // Najdeme stránku nejblíž horní třetině viewportu
+      const targetY = window.innerHeight * 0.35;
+      let closestPage = 1;
+      let minDist = Infinity;
+      pageRefs.current.forEach((node, pNum) => {
+        const r = node.getBoundingClientRect();
+        const center = r.top + r.height * 0.35;
+        const dist = Math.abs(center - targetY);
+        if (dist < minDist) {
+          minDist = dist;
+          closestPage = pNum;
+        }
+      });
+      setVisiblePageNum(closestPage);
+    };
+
+    const onScroll = () => {
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(updateScrollState);
+      }
+    };
+
+    updateScrollState();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', onScroll);
+      window.removeEventListener('resize', onScroll);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [readingMode, totalPages, effectiveTwoCol, zoom]);
+
+  // Klávesové zkratky (šipky pro listování ve stránkovaném režimu, Esc pro ukončení výřezu)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (pendingCrop) return;
-      if (e.key === 'ArrowLeft') {
-        goPrev();
-      } else if (e.key === 'ArrowRight') {
-        goNext();
-      } else if (e.key === 'Escape' && snipMode) {
+      if (readingMode === 'paged') {
+        if (e.key === 'ArrowLeft') goPrev();
+        else if (e.key === 'ArrowRight') goNext();
+      }
+      if (e.key === 'Escape' && snipMode) {
         setSnipMode(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [goPrev, goNext, snipMode, pendingCrop]);
+  }, [goPrev, goNext, snipMode, pendingCrop, readingMode]);
 
-  const visiblePages = flyer
-    ? flyer.pages.slice(pageIndex, pageIndex + (spreadMode && zoom === 1 ? 2 : 1))
+  // Aktivní tlačítko stránkování dole posuneme plynule do viditelné oblasti lišty
+  const activePageNumber = readingMode === 'scroll' ? visiblePageNum : pageIndex + 1;
+  useEffect(() => {
+    const btn = paginationBtnRefs.current.get(activePageNumber);
+    btn?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }, [activePageNumber]);
+
+  const renderedPages = flyer
+    ? readingMode === 'scroll'
+      ? flyer.pages
+      : flyer.pages.slice(pageIndex, pageIndex + (effectiveTwoCol ? 2 : 1))
     : [];
+
+  const progressPercent =
+    totalPages === 0
+      ? 0
+      : readingMode === 'scroll'
+        ? Math.round(scrollProgress)
+        : Math.round(((Math.min(totalPages, pageIndex + renderedPages.length)) / totalPages) * 100);
 
   const handleSaveSnip = async (payload: {
     storeId: StoreId;
     sectionId: string;
     note: string;
+    price: string;
+    discount: string;
   }) => {
     if (!pendingCrop) return;
     await addSnipItem({
@@ -139,6 +242,8 @@ export function FlyerViewer({
       storeId: payload.storeId,
       sectionId: payload.sectionId,
       note: payload.note,
+      price: payload.price,
+      discount: payload.discount,
       dataUrl: pendingCrop.result.dataUrl,
       flyerId: flyer?.id ?? null,
       flyerPage: pendingCrop.pageNumber,
@@ -149,12 +254,32 @@ export function FlyerViewer({
     showToast('ok', `Výřez přidán do „${secName}“`);
   };
 
+  const switchReadingMode = (next: ReadingMode) => {
+    if (next === readingMode) return;
+    if (next === 'paged') {
+      setPageIndex(Math.max(0, visiblePageNum - 1));
+      window.scrollTo({ top: 0 });
+    } else {
+      // Při přepnutí zpět na Vše zkusíme po vyrenderování skočit na aktuální stranu
+      const targetPage = pageIndex + 1;
+      setVisiblePageNum(targetPage);
+      window.requestAnimationFrame(() => {
+        const el = pageRefs.current.get(targetPage);
+        if (el) {
+          const y = el.getBoundingClientRect().top + window.scrollY - 140;
+          window.scrollTo({ top: Math.max(0, y) });
+        }
+      });
+    }
+    setReadingMode(next);
+  };
+
   return (
     <div className="flex flex-col min-h-[calc(100vh-3.75rem)]">
       {/* Sticky ovládací lišta prohlížeče */}
       <div className="sticky top-[3.75rem] z-30 border-b border-slate-200 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md">
         <div className="max-w-6xl mx-auto px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
-          {/* Levá část: Zpět + název obchodu */}
+          {/* Levá část: Zpět + název obchodu + aktuální strana & % */}
           <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
@@ -175,17 +300,19 @@ export function FlyerViewer({
                 </h2>
               </div>
               {flyer && (
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                  Strana {pageIndex + 1}
-                  {visiblePages.length === 2 ? `–${pageIndex + 2}` : ''} z {totalPages} ·{' '}
-                  {flyer.title}
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate tabular-nums">
+                  Strana {activePageNumber}
+                  {readingMode === 'paged' && renderedPages.length === 2
+                    ? `–${pageIndex + 2}`
+                    : ''}{' '}
+                  z {totalPages} · {progressPercent}%
                 </p>
               )}
             </div>
           </div>
 
-          {/* Pravá část: Snipping Tool + Zoom + 1/2 str. + Seznam */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          {/* Pravá část: Snipping Tool + Vše/Stránky + 1/2 str. + Zoom + Seznam */}
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             {/* Hlavní tlačítko Snipping Tool */}
             <button
               type="button"
@@ -198,10 +325,58 @@ export function FlyerViewer({
               }`}
             >
               <Scissors className="w-4 h-4" />
-              <span>{snipMode ? 'Vystřihování ZAP' : 'Vystřihnout položku'}</span>
+              <span>{snipMode ? 'Vystřihování ZAP' : 'Vystřihnout'}</span>
             </button>
 
-            {/* Zoom ovládání */}
+            {/* Přepínač režimu: Všechny stránky najednou (default) vs Stránkování */}
+            <div className="inline-flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-0.5">
+              <button
+                type="button"
+                onClick={() => switchReadingMode('scroll')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                  readingMode === 'scroll'
+                    ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+                title="Zobrazit všechny stránky pod sebou"
+              >
+                <GalleryVertical className="w-3.5 h-3.5" />
+                <span>Vše</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => switchReadingMode('paged')}
+                className={`inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs font-semibold transition cursor-pointer ${
+                  readingMode === 'paged'
+                    ? 'bg-white dark:bg-slate-900 text-emerald-600 dark:text-emerald-400 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                }`}
+                title="Listovat po stránkách"
+              >
+                <BookOpen className="w-3.5 h-3.5" />
+                <span>Stránky</span>
+              </button>
+            </div>
+
+            {/* Přepínač 1 / 2 stránky vedle sebe (funguje v obou režimech) */}
+            <button
+              type="button"
+              onClick={() => {
+                setZoom(1);
+                setSpreadMode((v) => !v);
+              }}
+              className="hidden md:inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              title={
+                spreadMode
+                  ? 'Přepnout na 1 stránku v řadě'
+                  : 'Přepnout na 2 stránky vedle sebe'
+              }
+            >
+              {spreadMode ? <Columns2 className="w-4 h-4 text-emerald-500" /> : <Square className="w-4 h-4" />}
+              <span>{spreadMode ? '2 str.' : '1 str.'}</span>
+            </button>
+
+            {/* Zoom ovládání na desktopu */}
             <div className="hidden sm:flex items-center rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 p-0.5">
               <button
                 type="button"
@@ -231,20 +406,6 @@ export function FlyerViewer({
               </button>
             </div>
 
-            {/* Přepínač 1 / 2 stránky na desktopu */}
-            <button
-              type="button"
-              onClick={() => {
-                setZoom(1);
-                setSpreadMode((v) => !v);
-              }}
-              className="hidden lg:inline-flex items-center gap-1 rounded-xl border border-slate-200 dark:border-slate-700 px-2.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-              title={spreadMode ? 'Přepnout na 1 stránku' : 'Přepnout na dvoustranu'}
-            >
-              {spreadMode ? <Square className="w-4 h-4" /> : <Columns2 className="w-4 h-4" />}
-              <span>{spreadMode ? '1 str.' : '2 str.'}</span>
-            </button>
-
             {/* Rychlý skok do nákupního seznamu obchodu */}
             <button
               type="button"
@@ -258,7 +419,7 @@ export function FlyerViewer({
           </div>
         </div>
 
-        {/* Mobilní zoom bar */}
+        {/* Mobilní lišta: zoom + přepínač 1/2 str. + šipky (ve stránkování) */}
         {flyer && (
           <div className="sm:hidden flex items-center justify-between px-3 pb-2 gap-2 text-xs">
             <div className="flex items-center gap-1">
@@ -271,7 +432,7 @@ export function FlyerViewer({
               >
                 <ZoomOut className="w-3.5 h-3.5" />
               </button>
-              <span className="w-11 text-center font-semibold tabular-nums">
+              <span className="w-10 text-center font-semibold tabular-nums">
                 {Math.round(zoom * 100)}%
               </span>
               <button
@@ -295,32 +456,69 @@ export function FlyerViewer({
               )}
             </div>
 
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={goPrev}
-                disabled={pageIndex === 0}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 font-semibold disabled:opacity-40"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-                Předch.
-              </button>
-              <button
-                type="button"
-                onClick={goNext}
-                disabled={pageIndex + visiblePages.length >= totalPages}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 font-semibold disabled:opacity-40"
-              >
-                Další
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
+            {readingMode === 'paged' ? (
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={goPrev}
+                  disabled={pageIndex === 0}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 font-semibold disabled:opacity-40"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  Předch.
+                </button>
+                <button
+                  type="button"
+                  onClick={goNext}
+                  disabled={pageIndex + renderedPages.length >= totalPages}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 font-semibold disabled:opacity-40"
+                >
+                  Další
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5">
+                <label htmlFor="mobile-page-jump" className="text-slate-500 dark:text-slate-400">
+                  Skok:
+                </label>
+                <select
+                  id="mobile-page-jump"
+                  value={activePageNumber}
+                  onChange={(e) => jumpToPage(Number(e.target.value) - 1)}
+                  className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-2 py-1 text-xs font-semibold text-slate-800 dark:text-slate-200"
+                >
+                  {flyer.pages.map((pg) => (
+                    <option key={pg.pageNumber} value={pg.pageNumber}>
+                      Str. {pg.pageNumber} / {totalPages}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Viditelný progress bar průběhu letákem */}
+        {flyer && totalPages > 0 && (
+          <div
+            className="w-full h-1.5 bg-slate-200/80 dark:bg-slate-800 overflow-hidden"
+            role="progressbar"
+            aria-valuenow={progressPercent}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Průběh letákem"
+          >
+            <div
+              className="h-full bg-gradient-to-r from-emerald-500 to-sky-500 transition-[width] duration-150 ease-out"
+              style={{ width: `${Math.max(2, progressPercent)}%` }}
+            />
           </div>
         )}
       </div>
 
       {/* Plátno prohlížeče letáku */}
-      <div className="flex-1 bg-slate-100/80 dark:bg-slate-950 px-3 sm:px-6 py-5 overflow-auto">
+      <div className="flex-1 bg-slate-100/80 dark:bg-slate-950 px-3 sm:px-6 py-5 pb-28 sm:pb-12">
         {loading ? (
           <div className="flex flex-col items-center justify-center py-24 text-slate-500">
             <Loader2 className="w-8 h-8 animate-spin mb-3 text-emerald-500" />
@@ -346,79 +544,116 @@ export function FlyerViewer({
           </div>
         ) : (
           <div className="max-w-6xl mx-auto flex flex-col items-center">
-            {/* Hlavní stránky + postranní šipky na desktopu */}
+            {/* Hlavní stránky + postranní šipky v režimu Stránky */}
             <div className="relative w-full flex items-center justify-center">
-              <button
-                type="button"
-                onClick={goPrev}
-                disabled={pageIndex === 0}
-                className="hidden md:inline-flex items-center justify-center w-11 h-11 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 disabled:opacity-30 shadow-md cursor-pointer shrink-0 mr-4"
-                title="Předchozí stránka (←)"
-              >
-                <ChevronLeft className="w-5 h-5" />
-              </button>
+              {readingMode === 'paged' && (
+                <button
+                  type="button"
+                  onClick={goPrev}
+                  disabled={pageIndex === 0}
+                  className="hidden md:inline-flex items-center justify-center w-11 h-11 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 disabled:opacity-30 shadow-md cursor-pointer shrink-0 mr-4"
+                  title="Předchozí stránka (←)"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+              )}
 
               <div
-                className="overflow-auto max-w-full rounded-2xl"
+                ref={pagesContainerRef}
+                className="overflow-x-auto max-w-full rounded-2xl"
                 style={{ WebkitOverflowScrolling: 'touch' }}
               >
                 <div
                   className={`grid gap-4 items-start mx-auto transition-all duration-150 ${
-                    visiblePages.length === 2 ? 'grid-cols-2' : 'grid-cols-1'
+                    effectiveTwoCol && renderedPages.length > 1 ? 'grid-cols-2' : 'grid-cols-1'
                   }`}
                   style={{
                     width:
-                      visiblePages.length === 2
-                        ? 'min(100%, 1040px)'
-                        : `calc(min(100%, 620px) * ${zoom})`,
+                      effectiveTwoCol && renderedPages.length > 1
+                        ? 'min(100%, 1080px)'
+                        : `calc(min(100%, 660px) * ${zoom})`,
                   }}
                 >
-                  {visiblePages.map((pg) => (
-                    <FlyerPageCropper
+                  {renderedPages.map((pg) => (
+                    <div
                       key={`${flyer.id}-${pg.pageNumber}`}
-                      page={pg}
-                      snipMode={snipMode}
-                      onCropComplete={(result, pageNumber) =>
-                        setPendingCrop({ result, pageNumber })
-                      }
-                      onCropError={(msg) => showToast('err', msg)}
-                    />
+                      ref={(node) => {
+                        if (node) pageRefs.current.set(pg.pageNumber, node);
+                        else pageRefs.current.delete(pg.pageNumber);
+                      }}
+                    >
+                      <FlyerPageCropper
+                        page={pg}
+                        snipMode={snipMode}
+                        onCropComplete={(result, pageNumber) =>
+                          setPendingCrop({ result, pageNumber })
+                        }
+                        onCropError={(msg) => showToast('err', msg)}
+                      />
+                    </div>
                   ))}
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={goNext}
-                disabled={pageIndex + visiblePages.length >= totalPages}
-                className="hidden md:inline-flex items-center justify-center w-11 h-11 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 disabled:opacity-30 shadow-md cursor-pointer shrink-0 ml-4"
-                title="Další stránka (→)"
-              >
-                <ChevronRight className="w-5 h-5" />
-              </button>
+              {readingMode === 'paged' && (
+                <button
+                  type="button"
+                  onClick={goNext}
+                  disabled={pageIndex + renderedPages.length >= totalPages}
+                  className="hidden md:inline-flex items-center justify-center w-11 h-11 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/90 dark:bg-slate-900/90 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 disabled:opacity-30 shadow-md cursor-pointer shrink-0 ml-4"
+                  title="Další stránka (→)"
+                >
+                  <ChevronRight className="w-5 h-5" />
+                </button>
+              )}
             </div>
 
-            {/* Spodní strip rychlé navigace po stránkách */}
-            <div className="mt-6 w-full max-w-2xl overflow-x-auto no-scrollbar pb-2">
-              <div className="flex items-center justify-center gap-1.5 min-w-max mx-auto px-2">
-                {flyer.pages.map((pg, idx) => {
-                  const isActive =
-                    idx === pageIndex || (visiblePages.length === 2 && idx === pageIndex + 1);
-                  return (
-                    <button
-                      key={pg.pageNumber}
-                      type="button"
-                      onClick={() => setPageIndex(idx)}
-                      className={`h-9 min-w-9 px-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${
-                        isActive
-                          ? 'bg-emerald-600 text-white shadow-sm'
-                          : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-emerald-500/50'
-                      }`}
-                    >
-                      {pg.pageNumber}
-                    </button>
-                  );
-                })}
+            {/* Spodní navigace všech stránek 1..N (opravené horizontální scrollování + rychlý select) */}
+            <div className="mt-6 w-full max-w-4xl flex flex-col sm:flex-row items-center gap-3">
+              <div className="w-full flex-1 overflow-x-auto pb-2">
+                <div className="flex items-center justify-start gap-1.5 w-max px-1">
+                  {flyer.pages.map((pg, idx) => {
+                    const isActive =
+                      readingMode === 'scroll'
+                        ? pg.pageNumber === visiblePageNum
+                        : idx === pageIndex || (renderedPages.length === 2 && idx === pageIndex + 1);
+                    return (
+                      <button
+                        key={pg.pageNumber}
+                        ref={(node) => {
+                          if (node) paginationBtnRefs.current.set(pg.pageNumber, node);
+                          else paginationBtnRefs.current.delete(pg.pageNumber);
+                        }}
+                        type="button"
+                        onClick={() => jumpToPage(idx)}
+                        className={`h-9 min-w-9 px-2.5 rounded-xl text-xs font-bold transition cursor-pointer shrink-0 tabular-nums ${
+                          isActive
+                            ? 'bg-emerald-600 text-white shadow-sm'
+                            : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:border-emerald-500/50'
+                        }`}
+                      >
+                        {pg.pageNumber}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Rychlý výběr strany pro dlouhé 50stránkové letáky */}
+              <div className="hidden sm:flex items-center gap-1.5 shrink-0 pb-2">
+                <span className="text-xs text-slate-500 dark:text-slate-400">Strana:</span>
+                <select
+                  aria-label="Přejít na stranu"
+                  value={activePageNumber}
+                  onChange={(e) => jumpToPage(Number(e.target.value) - 1)}
+                  className="h-9 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-2.5 text-xs font-bold text-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  {flyer.pages.map((pg) => (
+                    <option key={pg.pageNumber} value={pg.pageNumber}>
+                      {pg.pageNumber} / {totalPages}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
           </div>
@@ -445,6 +680,7 @@ export function FlyerViewer({
           defaultStoreId={storeId}
           pageNumber={pendingCrop.pageNumber}
           sectionsByStore={sectionsByStore}
+          isDemo={user.isDemo}
           onCancel={() => setPendingCrop(null)}
           onSave={handleSaveSnip}
         />

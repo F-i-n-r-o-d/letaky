@@ -17,6 +17,8 @@ import type {
   FlyerDocument,
   FlyerPage,
   FlyerSummary,
+  SharedListItem,
+  SharedListMeta,
   ShoppingItem,
   StoreId,
   StoreRecord,
@@ -33,6 +35,7 @@ import type { RenderedPageAsset } from './pdfImport';
 const DEMO_ITEMS_KEY = 'letaky-demo-items-v1';
 const DEMO_SECTIONS_KEY = 'letaky-demo-sections-v1';
 const DEMO_URLS_KEY = 'letaky-demo-urls-v1';
+const DEMO_SHARED_KEY = 'letaky-demo-shared-v1';
 const DEMO_EVENT = 'letaky-demo-update';
 
 const demoUploadedFlyers = new Map<StoreId, FlyerDocument>();
@@ -83,11 +86,39 @@ function writeDemoUrlsMap(map: Record<string, string>) {
   emitDemoChange();
 }
 
+interface DemoSharedEntry {
+  meta: SharedListMeta;
+  items: SharedListItem[];
+}
+
+function readDemoSharedMap(): Record<string, DemoSharedEntry> {
+  try {
+    const raw = window.localStorage.getItem(DEMO_SHARED_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, DemoSharedEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeDemoSharedMap(map: Record<string, DemoSharedEntry>) {
+  window.localStorage.setItem(DEMO_SHARED_KEY, JSON.stringify(map));
+  emitDemoChange();
+}
+
 function makeId(prefix: string): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) {
     return `${prefix}-${crypto.randomUUID().slice(0, 12)}`;
   }
   return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function makeShareToken(): string {
+  if (typeof crypto !== 'undefined' && 'getRandomValues' in crypto) {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}${Math.random().toString(36).slice(2)}`;
 }
 
 // ============================================================================
@@ -204,7 +235,6 @@ export async function fetchActiveFlyer(
 
   const meta = flyerSnap.data() as Omit<FlyerDocument, 'pages'> & { pages?: FlyerPage[] };
 
-  // Načteme stránky z podkolekce `pages` (každá stránka = vlastní dokument < 1 MiB)
   const pagesSnap = await getDocs(
     query(collection(flyerRef, 'pages'), orderBy('pageNumber', 'asc'))
   );
@@ -220,16 +250,12 @@ export async function fetchActiveFlyer(
   };
 }
 
-/**
- * Smaže starší leták včetně jeho podkolekce `pages`, aby se zbytečně nezaplňoval free 1 GiB limit.
- */
 async function deleteFlyerWithPages(storeId: StoreId, oldFlyerId: string): Promise<void> {
   if (!db) return;
   const oldFlyerRef = doc(db, 'stores', storeId, 'flyers', oldFlyerId);
   const pagesSnap = await getDocs(collection(oldFlyerRef, 'pages'));
   const docsToDelete = pagesSnap.docs.map((d) => d.ref);
 
-  // Batch po max 450 operacích
   for (let i = 0; i < docsToDelete.length; i += 450) {
     const batch = writeBatch(db);
     docsToDelete.slice(i, i + 450).forEach((ref) => batch.delete(ref));
@@ -282,7 +308,6 @@ export async function uploadManualFlyer(params: {
     return flyerDoc;
   }
 
-  // Zjistíme předchozí aktivní leták pro následné promazání
   const storeRef = doc(db, 'stores', storeId);
   const prevStoreSnap = await getDoc(storeRef);
   const prevFlyerId = (prevStoreSnap.data() as Partial<StoreRecord> | undefined)?.activeFlyer?.id;
@@ -335,7 +360,6 @@ export async function uploadManualFlyer(params: {
     { merge: true }
   );
 
-  // Bezpečně smažeme starý leták, ať nezabírá místo
   if (prevFlyerId && prevFlyerId !== flyerId) {
     try {
       await deleteFlyerWithPages(storeId, prevFlyerId);
@@ -465,11 +489,13 @@ export async function addSnipItem(params: {
   storeId: StoreId;
   sectionId: string;
   note: string;
+  price?: string;
+  discount?: string;
   dataUrl: string;
   flyerId: string | null;
   flyerPage: number | null;
 }): Promise<ShoppingItem> {
-  const { user, storeId, sectionId, note, dataUrl, flyerId, flyerPage } = params;
+  const { user, storeId, sectionId, note, price, discount, dataUrl, flyerId, flyerPage } = params;
   const itemId = makeId('snip');
   const now = Date.now();
 
@@ -479,6 +505,8 @@ export async function addSnipItem(params: {
     sectionId,
     kind: 'snip',
     note: note.trim(),
+    price: price?.trim() || null,
+    discount: discount?.trim() || null,
     imageUrl: dataUrl,
     flyerId,
     flyerPage,
@@ -502,8 +530,9 @@ export async function addTextItem(params: {
   storeId: StoreId;
   sectionId: string;
   note: string;
+  price?: string;
 }): Promise<ShoppingItem> {
-  const { user, storeId, sectionId, note } = params;
+  const { user, storeId, sectionId, note, price } = params;
   const itemId = makeId('txt');
   const now = Date.now();
 
@@ -513,6 +542,8 @@ export async function addTextItem(params: {
     sectionId,
     kind: 'text',
     note: note.trim(),
+    price: price?.trim() || null,
+    discount: null,
     imageUrl: null,
     flyerId: null,
     flyerPage: null,
@@ -529,6 +560,36 @@ export async function addTextItem(params: {
 
   await setDoc(doc(db, 'households', HOUSEHOLD_ID, 'shoppingItems', itemId), item);
   return item;
+}
+
+export async function updateShoppingItem(
+  user: AppUser,
+  itemId: string,
+  updates: {
+    storeId: StoreId;
+    sectionId: string;
+    note: string;
+    price?: string;
+    discount?: string;
+  }
+): Promise<void> {
+  const cleanPayload = {
+    storeId: updates.storeId,
+    sectionId: updates.sectionId,
+    note: updates.note.trim(),
+    price: updates.price?.trim() || null,
+    discount: updates.discount?.trim() || null,
+  };
+
+  if (user.isDemo || !db) {
+    const updated = readDemoItems().map((it) =>
+      it.id === itemId ? { ...it, ...cleanPayload } : it
+    );
+    writeDemoItems(updated);
+    return;
+  }
+
+  await updateDoc(doc(db, 'households', HOUSEHOLD_ID, 'shoppingItems', itemId), cleanPayload);
 }
 
 export async function toggleShoppingItem(user: AppUser, item: ShoppingItem): Promise<void> {
@@ -577,4 +638,186 @@ export async function clearCheckedItems(
     batch.delete(doc(db, 'households', HOUSEHOLD_ID, 'shoppingItems', item.id));
   }
   await batch.commit();
+}
+
+// ============================================================================
+// Sdílený sub-leták bez přihlášení (read-only položky + zaškrtávání koupeného)
+// ============================================================================
+
+export async function createSharedSubFlyer(params: {
+  user: AppUser;
+  storeId: StoreId;
+  sections: StoreSection[];
+  items: ShoppingItem[];
+}): Promise<{ shareId: string; shareUrl: string }> {
+  const { user, storeId, sections, items } = params;
+  const storeDef = getStoreDefinition(storeId);
+  const shareId = makeShareToken();
+  const now = Date.now();
+
+  const storeItems = items.filter((it) => it.storeId === storeId);
+  const sharedItems: SharedListItem[] = storeItems.map((it, idx) => ({
+    id: it.id,
+    sectionId: it.sectionId,
+    kind: it.kind,
+    note: it.note,
+    price: it.price ?? null,
+    discount: it.discount ?? null,
+    imageUrl: it.imageUrl,
+    flyerPage: it.flyerPage,
+    order: idx,
+  }));
+
+  const meta: SharedListMeta = {
+    id: shareId,
+    storeId,
+    storeName: storeDef.name,
+    brandColor: storeDef.brandColor,
+    sections: [...sections].sort((a, b) => a.order - b.order),
+    checkedIds: storeItems.filter((it) => it.checked).map((it) => it.id),
+    itemCount: sharedItems.length,
+    createdAt: now,
+    updatedAt: now,
+    createdBy: user.displayName || user.email,
+  };
+
+  if (user.isDemo || !db) {
+    const current = readDemoSharedMap();
+    current[shareId] = { meta, items: sharedItems };
+    writeDemoSharedMap(current);
+  } else {
+    const shareRef = doc(db, 'sharedLists', shareId);
+    await setDoc(shareRef, meta);
+    // Každá položka má vlastní dokument v podkolekci `items`, takže nikdy nenarazíme na 1 MiB limit
+    for (const sItem of sharedItems) {
+      await setDoc(doc(shareRef, 'items', sItem.id), sItem);
+    }
+  }
+
+  const shareUrl = `${window.location.origin}/?share=${shareId}`;
+  return { shareId, shareUrl };
+}
+
+export function subscribeSharedSubFlyer(
+  shareId: string,
+  onChange: (data: {
+    meta: SharedListMeta | null;
+    items: SharedListItem[];
+    loading: boolean;
+    error: string | null;
+  }) => void
+): () => void {
+  // Demo fallback (když není připojen Firebase nebo link pochází z lokálního dema)
+  const demoEntry = readDemoSharedMap()[shareId];
+  if (!db || demoEntry) {
+    const emitDemo = () => {
+      const entry = readDemoSharedMap()[shareId];
+      if (!entry) {
+        onChange({ meta: null, items: [], loading: false, error: 'Sdílený seznam nebyl nalezen.' });
+      } else {
+        onChange({ meta: entry.meta, items: entry.items, loading: false, error: null });
+      }
+    };
+    emitDemo();
+    const handler = () => emitDemo();
+    window.addEventListener(DEMO_EVENT, handler);
+    return () => window.removeEventListener(DEMO_EVENT, handler);
+  }
+
+  let active = true;
+  let loadedItems: SharedListItem[] = [];
+  let itemsReady = false;
+  let latestMeta: SharedListMeta | null = null;
+  let metaReady = false;
+
+  const emitIfReady = () => {
+    if (!active || !itemsReady || !metaReady) return;
+    if (!latestMeta) {
+      onChange({
+        meta: null,
+        items: [],
+        loading: false,
+        error: 'Sdílený sub-leták neexistuje nebo byl smazán.',
+      });
+      return;
+    }
+    onChange({ meta: latestMeta, items: loadedItems, loading: false, error: null });
+  };
+
+  const shareRef = doc(db, 'sharedLists', shareId);
+
+  getDocs(query(collection(shareRef, 'items'), orderBy('order', 'asc')))
+    .then((snap) => {
+      loadedItems = snap.docs.map((d) => d.data() as SharedListItem);
+      itemsReady = true;
+      emitIfReady();
+    })
+    .catch((err) => {
+      console.error('Chyba při načítání položek sdíleného seznamu:', err);
+      if (active) {
+        onChange({
+          meta: null,
+          items: [],
+          loading: false,
+          error: 'Nepodařilo se načíst sdílený sub-leták.',
+        });
+      }
+    });
+
+  const unsubMeta = onSnapshot(
+    shareRef,
+    (snap) => {
+      latestMeta = snap.exists() ? (snap.data() as SharedListMeta) : null;
+      metaReady = true;
+      emitIfReady();
+    },
+    (err) => {
+      console.error('Chyba při čtení sdíleného seznamu:', err);
+      if (active) {
+        onChange({
+          meta: null,
+          items: [],
+          loading: false,
+          error: 'Nepodařilo se otevřít sdílený odkaz.',
+        });
+      }
+    }
+  );
+
+  return () => {
+    active = false;
+    unsubMeta();
+  };
+}
+
+export async function toggleSharedSubFlyerItem(
+  shareId: string,
+  itemId: string,
+  currentCheckedIds: string[]
+): Promise<void> {
+  const exists = currentCheckedIds.includes(itemId);
+  const nextCheckedIds = exists
+    ? currentCheckedIds.filter((id) => id !== itemId)
+    : [...currentCheckedIds, itemId];
+
+  const demoMap = readDemoSharedMap();
+  if (!db || demoMap[shareId]) {
+    if (demoMap[shareId]) {
+      demoMap[shareId] = {
+        ...demoMap[shareId],
+        meta: {
+          ...demoMap[shareId].meta,
+          checkedIds: nextCheckedIds,
+          updatedAt: Date.now(),
+        },
+      };
+      writeDemoSharedMap(demoMap);
+    }
+    return;
+  }
+
+  await updateDoc(doc(db, 'sharedLists', shareId), {
+    checkedIds: nextCheckedIds,
+    updatedAt: Date.now(),
+  });
 }

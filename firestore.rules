@@ -57,6 +57,25 @@ service cloud.firestore {
       }
     }
 
+    // Sdílené sub-letáky přes náhodný 32znakový token (?share=...)
+    // Nepřihlášený příjemce s přesným odkazem může jen číst a odškrtávat `checkedIds`,
+    // nemůže seznamovat ostatní linky ani měnit/mazat položky.
+    match /sharedLists/{shareId} {
+      allow list: if isAllowedUser();
+      allow get: if true;
+      allow create, delete: if isAllowedUser();
+      allow update: if isAllowedUser()
+        || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['checkedIds', 'updatedAt'])
+          && request.resource.data.checkedIds is list
+        );
+
+      match /items/{itemId} {
+        allow read: if true;
+        allow write: if isAllowedUser();
+      }
+    }
+
     // Výchozí zákaz všeho ostatního
     match /{document=**} {
       allow read, write: if false;

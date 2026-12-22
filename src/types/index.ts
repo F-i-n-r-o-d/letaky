@@ -54,12 +54,39 @@ export interface ShoppingItem {
   sectionId: string;
   kind: 'snip' | 'text';
   note: string;
-  imageUrl: string | null; // Data URL výřezu uložený přímo ve Firestore dokumentu
+  price?: string | null;    // Volitelná cena, např. "44,90 Kč"
+  discount?: string | null; // Volitelná sleva, např. "-31 %"
+  imageUrl: string | null;  // Data URL výřezu uložený přímo ve Firestore dokumentu
   flyerId: string | null;
   flyerPage: number | null;
   checked: boolean;
   checkedAt: number | null;
   createdAt: number;
+  createdBy: string;
+}
+
+export interface SharedListItem {
+  id: string;
+  sectionId: string;
+  kind: 'snip' | 'text';
+  note: string;
+  price?: string | null;
+  discount?: string | null;
+  imageUrl: string | null;
+  flyerPage: number | null;
+  order: number;
+}
+
+export interface SharedListMeta {
+  id: string;
+  storeId: StoreId;
+  storeName: string;
+  brandColor: string;
+  sections: StoreSection[];
+  checkedIds: string[];
+  itemCount: number;
+  createdAt: number;
+  updatedAt: number;
   createdBy: string;
 }
 
@@ -72,3 +99,4 @@ export interface AppUser {
 }
 
 export type AppTab = 'flyers' | 'list' | 'settings';
+export type SubFlyerViewMode = 'flyer' | 'compact' | 'text';
