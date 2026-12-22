@@ -34,8 +34,54 @@ interface AnalyzeResult {
   sectionId: string;
 }
 
-const DEFAULT_MODELS = ['gemini-2.5-flash-lite', 'gemini-2.5-flash'];
+const DEFAULT_MODELS = [
+  'gemini-flash-lite-latest',
+  'gemini-flash-latest',
+  'gemini-3-flash',
+  'gemini-3-flash-preview',
+  'gemini-2.5-flash',
+];
 const MAX_BASE64_LENGTH = 1_500_000; // ~1.1 MB binárně
+
+// Cache posledního funkčního modelu v paměti serverless instance (šetří latenci)
+let cachedWorkingModel: string | null = null;
+
+async function discoverFlashModels(apiKey: string): Promise<string[]> {
+  try {
+    const resp = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`
+    );
+    if (!resp.ok) return [];
+    const data = (await resp.json()) as {
+      models?: Array<{
+        name?: string;
+        supportedGenerationMethods?: string[];
+      }>;
+    };
+    const candidates = (data.models ?? [])
+      .filter((m) => {
+        const name = (m.name || '').toLowerCase();
+        const methods = m.supportedGenerationMethods ?? [];
+        return (
+          methods.includes('generateContent') &&
+          name.includes('gemini') &&
+          name.includes('flash') &&
+          !name.includes('tts') &&
+          !name.includes('audio') &&
+          !name.includes('image') &&
+          !name.includes('embedding') &&
+          !name.includes('thinking')
+        );
+      })
+      .map((m) => (m.name || '').replace(/^models\//, ''));
+
+    // Preferujeme nejnovější flash / flash-lite modely
+    candidates.sort((a, b) => b.localeCompare(a, 'en', { numeric: true }));
+    return candidates.slice(0, 6);
+  } catch {
+    return [];
+  }
+}
 
 function getHeader(req: IncomingReq, name: string): string {
   const raw = req.headers[name.toLowerCase()] ?? req.headers[name];
@@ -244,27 +290,56 @@ export default async function handler(req: IncomingReq, res: OutgoingRes) {
   }
 
   const preferred = (process.env.GEMINI_MODEL || '').trim();
-  const modelsToTry = preferred
-    ? [preferred, ...DEFAULT_MODELS.filter((m) => m !== preferred)]
-    : DEFAULT_MODELS;
+  const initialCandidates = [
+    ...(preferred ? [preferred] : []),
+    ...(cachedWorkingModel ? [cachedWorkingModel] : []),
+    ...DEFAULT_MODELS,
+  ];
+  const modelsToTry = Array.from(new Set(initialCandidates));
 
   let lastError = 'AI analýza selhala.';
-  for (const model of modelsToTry) {
-    const result = await callGeminiVision({
-      apiKey: geminiKey,
-      model,
-      imageBase64,
-      mimeType,
-      sections,
-    });
-    if (result.ok) {
-      res.status(200).json({ ...result.data, model });
-      return;
+  let sawNotFound = false;
+
+  const tryModels = async (list: string[]): Promise<boolean> => {
+    for (const model of list) {
+      const result = await callGeminiVision({
+        apiKey: geminiKey,
+        model,
+        imageBase64,
+        mimeType,
+        sections,
+      });
+      if (result.ok) {
+        cachedWorkingModel = model;
+        res.status(200).json({ ...result.data, model });
+        return true;
+      }
+      lastError = result.message;
+      if (result.status === 404) {
+        sawNotFound = true;
+        if (cachedWorkingModel === model) cachedWorkingModel = null;
+        continue;
+      }
+      // Při 429 / 503 zkusíme záložní model ze seznamu
+      if (result.status !== 429 && result.status !== 503) {
+        return false;
+      }
     }
-    lastError = result.message;
-    // Při 429 / 404 / 503 zkusíme záložní model ze seznamu
-    if (result.status !== 429 && result.status !== 404 && result.status !== 503) {
-      break;
+    return false;
+  };
+
+  if (await tryModels(modelsToTry)) {
+    return;
+  }
+
+  // Automatický fallback: pokud všechny výchozí aliasy vrátily 404 (např. po přejmenování modelů Googlem),
+  // dotážeme se živého seznamu `/v1beta/models` a použijeme první dostupný Gemini Flash model.
+  if (sawNotFound) {
+    const discovered = (await discoverFlashModels(geminiKey)).filter(
+      (m) => !modelsToTry.includes(m)
+    );
+    if (discovered.length > 0 && (await tryModels(discovered))) {
+      return;
     }
   }
 

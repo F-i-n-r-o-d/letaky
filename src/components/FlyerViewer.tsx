@@ -68,6 +68,7 @@ export function FlyerViewer({
   const [scrollProgress, setScrollProgress] = useState(0);
   const [visiblePageNum, setVisiblePageNum] = useState(1);
   const pagesContainerRef = useRef<HTMLDivElement>(null);
+  const paginationStripRef = useRef<HTMLDivElement>(null);
   const pageRefs = useRef<Map<number, HTMLDivElement>>(new Map());
   const paginationBtnRefs = useRef<Map<number, HTMLButtonElement>>(new Map());
 
@@ -209,11 +210,15 @@ export function FlyerViewer({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [goPrev, goNext, snipMode, pendingCrop, readingMode]);
 
-  // Aktivní tlačítko stránkování dole posuneme plynule do viditelné oblasti lišty
+  // Aktivní tlačítko stránkování dole posuneme JEN horizontálně uvnitř lišty
+  // (scrollIntoView by totiž scrolloval celé okno až dolů na lištu!)
   const activePageNumber = readingMode === 'scroll' ? visiblePageNum : pageIndex + 1;
   useEffect(() => {
+    const strip = paginationStripRef.current;
     const btn = paginationBtnRefs.current.get(activePageNumber);
-    btn?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    if (!strip || !btn) return;
+    const targetLeft = btn.offsetLeft - strip.clientWidth / 2 + btn.clientWidth / 2;
+    strip.scrollTo({ left: Math.max(0, targetLeft), behavior: 'smooth' });
   }, [activePageNumber]);
 
   const renderedPages = flyer
@@ -610,7 +615,7 @@ export function FlyerViewer({
 
             {/* Spodní navigace všech stránek 1..N (opravené horizontální scrollování + rychlý select) */}
             <div className="mt-6 w-full max-w-4xl flex flex-col sm:flex-row items-center gap-3">
-              <div className="w-full flex-1 overflow-x-auto pb-2">
+              <div ref={paginationStripRef} className="w-full flex-1 overflow-x-auto pb-2">
                 <div className="flex items-center justify-start gap-1.5 w-max px-1">
                   {flyer.pages.map((pg, idx) => {
                     const isActive =
