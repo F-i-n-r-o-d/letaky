@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
-import { Check, Loader2, Scissors, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Check, Loader2, RefreshCw, Scissors, Sparkles, X } from 'lucide-react';
 import { MVP_STORES } from '../config/stores';
+import { analyzeSnipImage } from '../lib/aiAnalyze';
 import type { CroppedResult } from '../lib/cropImage';
 import type { StoreId, StoreSection } from '../types';
 
@@ -9,11 +10,14 @@ interface SnipSaveModalProps {
   defaultStoreId: StoreId;
   pageNumber: number;
   sectionsByStore: Record<StoreId, StoreSection[]>;
+  isDemo?: boolean;
   onCancel: () => void;
   onSave: (payload: {
     storeId: StoreId;
     sectionId: string;
     note: string;
+    price: string;
+    discount: string;
   }) => Promise<void>;
 }
 
@@ -22,6 +26,7 @@ export function SnipSaveModal({
   defaultStoreId,
   pageNumber,
   sectionsByStore,
+  isDemo = false,
   onCancel,
   onSave,
 }: SnipSaveModalProps) {
@@ -29,7 +34,79 @@ export function SnipSaveModal({
   const storeSections = sectionsByStore[storeId] ?? [];
   const [sectionId, setSectionId] = useState<string>(storeSections[0]?.id ?? 'ostatni');
   const [note, setNote] = useState('');
+  const [price, setPrice] = useState('');
+  const [discount, setDiscount] = useState('');
   const [saving, setSaving] = useState(false);
+
+  // Stav automatické AI analýzy (Gemini Vision)
+  const [aiStatus, setAiStatus] = useState<'idle' | 'loading' | 'done' | 'error' | 'unconfigured'>(
+    'idle'
+  );
+  const [aiError, setAiError] = useState<string | null>(null);
+
+  // Hlídáme, do kterých polí uživatel ručně sáhl, aby mu je AI nikdy nepřepsala
+  const touchedRef = useRef({
+    note: false,
+    price: false,
+    discount: false,
+    section: false,
+  });
+
+  const runAiAnalysis = useCallback(
+    async (forceOverwrite: boolean, signal?: AbortSignal) => {
+      if (isDemo) return;
+      setAiStatus('loading');
+      setAiError(null);
+
+      const res = await analyzeSnipImage({
+        dataUrl: cropped.dataUrl,
+        sections: sectionsByStore[storeId] ?? [],
+        signal,
+      });
+
+      if (signal?.aborted) return;
+
+      if (!res.ok || !res.data) {
+        if (res.configured === false) {
+          setAiStatus('unconfigured');
+        } else {
+          setAiStatus('error');
+          setAiError(res.error ?? 'AI rozpoznání se nezdařilo.');
+        }
+        return;
+      }
+
+      const { name, price: aiPrice, discount: aiDiscount, sectionId: aiSec } = res.data;
+      if (name && (forceOverwrite || !touchedRef.current.note)) {
+        setNote(name);
+      }
+      if (aiPrice && (forceOverwrite || !touchedRef.current.price)) {
+        setPrice(aiPrice);
+      }
+      if (aiDiscount && (forceOverwrite || !touchedRef.current.discount)) {
+        setDiscount(aiDiscount);
+      }
+      if (
+        aiSec &&
+        (forceOverwrite || !touchedRef.current.section) &&
+        (sectionsByStore[storeId] ?? []).some((s) => s.id === aiSec)
+      ) {
+        setSectionId(aiSec);
+      }
+      setAiStatus('done');
+    },
+    [cropped.dataUrl, isDemo, sectionsByStore, storeId]
+  );
+
+  // Hned po otevření modalu na pozadí zkusíme rozpoznat název, cenu, slevu a sekci
+  useEffect(() => {
+    if (isDemo) return;
+    const controller = new AbortController();
+    void runAiAnalysis(false, controller.signal);
+    return () => controller.abort();
+    // Spustit jen jednou při otevření pro daný výřez
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cropped.dataUrl, isDemo]);
 
   // Když uživatel přepne obchod, zkontrolujeme že vybraná sekce existuje
   useEffect(() => {
@@ -44,7 +121,7 @@ export function SnipSaveModal({
     if (saving) return;
     setSaving(true);
     try {
-      await onSave({ storeId, sectionId, note });
+      await onSave({ storeId, sectionId, note, price, discount });
     } finally {
       setSaving(false);
     }
@@ -94,6 +171,44 @@ export function SnipSaveModal({
             />
           </div>
 
+          {/* Stav AI analýzy (neblokující) */}
+          {!isDemo && aiStatus !== 'unconfigured' && aiStatus !== 'idle' && (
+            <div
+              className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                aiStatus === 'loading'
+                  ? 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                  : aiStatus === 'done'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300'
+              }`}
+            >
+              <span className="flex items-center gap-1.5 min-w-0 font-medium">
+                {aiStatus === 'loading' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                ) : (
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span className="truncate">
+                  {aiStatus === 'loading' && 'AI čte název, cenu a kategorii…'}
+                  {aiStatus === 'done' && 'AI předvyplnilo údaje (klidně uprav)'}
+                  {aiStatus === 'error' && (aiError || 'AI rozpoznání se nezdařilo')}
+                </span>
+              </span>
+
+              {aiStatus !== 'loading' && (
+                <button
+                  type="button"
+                  onClick={() => void runAiAnalysis(true)}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 font-semibold hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer shrink-0"
+                  title="Znovu rozpoznat pomocí AI"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Znovu
+                </button>
+              )}
+            </div>
+          )}
+
           {/* 1. Obchod */}
           <div>
             <label className="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5">
@@ -136,7 +251,10 @@ export function SnipSaveModal({
                   <button
                     key={sec.id}
                     type="button"
-                    onClick={() => setSectionId(sec.id)}
+                    onClick={() => {
+                      touchedRef.current.section = true;
+                      setSectionId(sec.id);
+                    }}
                     className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition cursor-pointer ${
                       active
                         ? 'border-emerald-500 bg-emerald-600 text-white shadow-sm'
@@ -151,22 +269,50 @@ export function SnipSaveModal({
             </div>
           </div>
 
-          {/* 3. Volitelná poznámka */}
-          <div>
-            <label
-              htmlFor="snip-note-input"
-              className="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5"
-            >
-              3. Poznámka (volitelné)
-            </label>
-            <input
-              id="snip-note-input"
-              type="text"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder='Např. "2 ks", "jen červené", "do mrazáku"'
-              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            />
+          {/* 3. Volitelný název/poznámka + cena/sleva */}
+          <div className="space-y-2.5">
+            <div>
+              <label
+                htmlFor="snip-note-input"
+                className="block text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-1.5"
+              >
+                3. Název / poznámka (volitelné)
+              </label>
+              <input
+                id="snip-note-input"
+                type="text"
+                value={note}
+                onChange={(e) => {
+                  touchedRef.current.note = true;
+                  setNote(e.target.value);
+                }}
+                placeholder='Např. "Máslo Madeta 2 ks"'
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3.5 py-2.5 text-sm text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={price}
+                onChange={(e) => {
+                  touchedRef.current.price = true;
+                  setPrice(e.target.value);
+                }}
+                placeholder="Cena (např. 44,90 Kč)"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+              <input
+                type="text"
+                value={discount}
+                onChange={(e) => {
+                  touchedRef.current.discount = true;
+                  setDiscount(e.target.value);
+                }}
+                placeholder="Sleva (např. -31 %)"
+                className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3 py-2 text-xs text-slate-900 dark:text-white placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
           </div>
         </div>
 

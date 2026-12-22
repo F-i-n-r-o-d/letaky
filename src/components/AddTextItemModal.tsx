@@ -7,7 +7,12 @@ interface AddTextItemModalProps {
   defaultStoreId: StoreId;
   sectionsByStore: Record<StoreId, StoreSection[]>;
   onClose: () => void;
-  onAdd: (payload: { storeId: StoreId; sectionId: string; note: string }) => Promise<void>;
+  onAdd: (payload: {
+    storeId: StoreId;
+    sectionId: string;
+    note: string;
+    price?: string;
+  }) => Promise<void>;
 }
 
 export function AddTextItemModal({
@@ -20,6 +25,7 @@ export function AddTextItemModal({
   const sections = sectionsByStore[storeId] ?? [];
   const [sectionId, setSectionId] = useState<string>(sections[0]?.id ?? 'ostatni');
   const [note, setNote] = useState('');
+  const [price, setPrice] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -34,7 +40,7 @@ export function AddTextItemModal({
     if (!note.trim() || saving) return;
     setSaving(true);
     try {
-      await onAdd({ storeId, sectionId, note: note.trim() });
+      await onAdd({ storeId, sectionId, note: note.trim(), price: price.trim() || undefined });
       onClose();
     } finally {
       setSaving(false);
@@ -61,10 +67,10 @@ export function AddTextItemModal({
         </div>
 
         <div className="p-5 space-y-4">
-          <div>
+          <div className="space-y-2">
             <label
               htmlFor="text-item-note"
-              className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1.5"
+              className="block text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
             >
               Co koupit
             </label>
@@ -75,8 +81,15 @@ export function AddTextItemModal({
               required
               value={note}
               onChange={(e) => setNote(e.target.value)}
-              placeholder="Např. Rohlíky 6 ks, Máslo, Mléko…"
+              placeholder="Např. 10 rohlíků, Máslo, Mléko…"
               className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3.5 py-3 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
+            />
+            <input
+              type="text"
+              value={price}
+              onChange={(e) => setPrice(e.target.value)}
+              placeholder="Cena (volitelné, např. 29,90 Kč)"
+              className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3.5 py-2 text-xs text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500"
             />
           </div>
 

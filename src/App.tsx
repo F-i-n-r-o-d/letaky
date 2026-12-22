@@ -14,6 +14,7 @@ import { HomeStores } from './components/HomeStores';
 import { LoginScreen } from './components/LoginScreen';
 import { ManualFlyerUploadModal } from './components/ManualFlyerUploadModal';
 import { SectionOrderSettings } from './components/SectionOrderSettings';
+import { SharedListView } from './components/SharedListView';
 import { ShoppingListView } from './components/ShoppingListView';
 import { MVP_STORES } from './config/stores';
 import { useAuth } from './hooks/useAuth';
@@ -26,8 +27,29 @@ import {
 import type { AppTab, ShoppingItem, StoreId, StoreRecord, StoreSection } from './types';
 
 export function App() {
-  const auth = useAuth();
   const { theme, toggleTheme } = useTheme();
+
+  // Sdílený sub-leták (?share=<token>) se otevírá rovnou bez přihlášení
+  const shareId =
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('share')?.trim() || null
+      : null;
+
+  if (shareId) {
+    return <SharedListView shareId={shareId} theme={theme} onToggleTheme={toggleTheme} />;
+  }
+
+  return <AuthenticatedApp theme={theme} toggleTheme={toggleTheme} />;
+}
+
+function AuthenticatedApp({
+  theme,
+  toggleTheme,
+}: {
+  theme: 'light' | 'dark';
+  toggleTheme: () => void;
+}) {
+  const auth = useAuth();
 
   const [activeTab, setActiveTab] = useState<AppTab>('flyers');
   const [openFlyerStoreId, setOpenFlyerStoreId] = useState<StoreId | null>(null);
