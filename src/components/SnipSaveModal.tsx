@@ -188,7 +188,7 @@ export function SnipSaveModal({
                 ) : (
                   <Sparkles className="w-3.5 h-3.5 shrink-0" />
                 )}
-                <span className="truncate">
+                <span className="break-words">
                   {aiStatus === 'loading' && 'AI čte název, cenu a kategorii…'}
                   {aiStatus === 'done' && 'AI předvyplnilo údaje (klidně uprav)'}
                   {aiStatus === 'error' && (aiError || 'AI rozpoznání se nezdařilo')}
