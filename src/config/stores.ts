@@ -44,7 +44,7 @@ export const MVP_STORES: StoreDefinition[] = [
     brandColor: '#E87722',
     badgeClasses: 'bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/30',
     defaultSections: DEFAULT_SECTIONS_GLOBUS,
-    officialFlyerUrl: 'https://www.globus.cz/pardubice/letaky',
+    officialFlyerUrl: 'https://www.globus.cz/pardubice/letaky/aktualni',
   },
 ];
 

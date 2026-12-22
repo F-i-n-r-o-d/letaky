@@ -1,13 +1,12 @@
 from __future__ import annotations
 
 from datetime import date, timedelta
-from html.parser import HTMLParser
+import json
 import os
 import re
-from urllib.parse import urljoin
 
-from .base import ScrapedFlyer, StoreScraper, make_stable_flyer_id
-from .pdf_utils import render_pdf_bytes_to_webp
+from .base import ScrapedFlyer, ScrapedPage, StoreScraper, make_stable_flyer_id
+from .pdf_utils import optimize_image_bytes_to_webp, render_pdf_bytes_to_webp
 
 DEFAULT_HEADERS = {
     "User-Agent": (
@@ -17,104 +16,104 @@ DEFAULT_HEADERS = {
     "Accept-Language": "cs-CZ,cs;q=0.9,en;q=0.8",
 }
 
-DATE_RANGE_RE = re.compile(r"(\d{1,2})\.\s*(\d{1,2})\.\s*[–-]\s*(\d{1,2})\.\s*(\d{1,2})\.")
+NUXT_DATA_RE = re.compile(r'<script[^>]+id="__NUXT_DATA__"[^>]*>(.*?)</script>', re.DOTALL)
 
 
-class _GlobusLinkParser(HTMLParser):
-    """Lehký HTML parser bez externích závislostí – sbírá odkazy včetně kontextu karty."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.links: list[tuple[str, str, str]] = []
-        self._block_stack: list[list[str]] = [[]]
-        self._in_a_href: str | None = None
-        self._a_text: list[str] = []
-
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        attr_map = dict(attrs)
-        if tag in {"div", "article", "section", "li"}:
-            self._block_stack.append([])
-        elif tag == "a" and attr_map.get("href"):
-            self._in_a_href = (attr_map["href"] or "").strip()
-            self._a_text = []
-
-    def handle_data(self, data: str) -> None:
-        txt = data.strip()
-        if not txt:
-            return
-        self._block_stack[-1].append(txt)
-        if self._in_a_href is not None:
-            self._a_text.append(txt)
-
-    def handle_endtag(self, tag: str) -> None:
-        if tag == "a" and self._in_a_href is not None:
-            block_text = " ".join(self._block_stack[-1])
-            self.links.append((self._in_a_href, " ".join(self._a_text), block_text))
-            self._in_a_href = None
-            self._a_text = []
-        elif tag in {"div", "article", "section", "li"} and len(self._block_stack) > 1:
-            self._block_stack.pop()
+def _resolve_nuxt_value(data: list, val, depth: int = 0):
+    """Dekóduje Nuxt 3 `__NUXT_DATA__` (devalue) reference zpět na běžný Python slovník/seznam."""
+    if depth > 24:
+        return None
+    if isinstance(val, int) and 0 <= val < len(data):
+        return _resolve_nuxt_value(data, data[val], depth + 1)
+    if isinstance(val, list):
+        if (
+            len(val) >= 2
+            and isinstance(val[0], str)
+            and val[0] in {"Reactive", "ShallowReactive", "Ref", "EmptyRef", "ShallowRef"}
+        ):
+            return _resolve_nuxt_value(data, val[1], depth + 1)
+        return [_resolve_nuxt_value(data, x, depth + 1) for x in val]
+    if isinstance(val, dict):
+        return {k: _resolve_nuxt_value(data, v, depth + 1) for k, v in val.items()}
+    return val
 
 
-def find_globus_pdf_candidates(html: str, base_url: str) -> list[tuple[int, str, str]]:
-    parser = _GlobusLinkParser()
-    parser.feed(html)
-    candidates: list[tuple[int, str, str]] = []
-    seen: set[str] = set()
-
-    for href, link_text, parent_text in parser.links:
-        full_url = urljoin(base_url, href)
-        lower_url = full_url.lower()
-        if full_url in seen:
-            continue
-        if ".pdf" not in lower_url and "stahnout" not in lower_url and "download" not in lower_url:
-            continue
-        seen.add(full_url)
-
-        context = f"{link_text} {parent_text} {lower_url}".lower()
-
-        score = 0
-        if lower_url.split("?")[0].endswith(".pdf"):
-            score += 8
-        if "pardubice" in context or "pa_" in lower_url or "_pa" in lower_url:
-            score += 6
-        if "hlavni" in context or "hlavní" in context or "akcni letak" in context or "akční leták" in context:
-            score += 5
-        if "katalog" in context or "restaurace" in context or "kavarna" in context or "kavárna" in context:
-            score -= 6
-        if "vikend" in context or "víkend" in context or "recepty" in context or "vino" in context or "víno" in context:
-            score -= 3
-        candidates.append((score, full_url, parent_text))
-
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    return candidates
-
-
-def extract_globus_pardubice_pdf(html: str, base_url: str) -> tuple[str | None, str | None, str | None]:
+def extract_globus_nuxt_active_leaflet(html: str) -> dict | None:
     """
-    Z oficiální stránky Globus Pardubice (`globus.cz/pardubice/letaky`) vyhledá odkaz na PDF
-    hlavního akčního letáku a volitelně vyparsuje platnost (valid_from, valid_to).
+    Z Nuxt SSR stránky Globusu (`globus.cz/pardubice/letaky/aktualni` nebo
+    `globus.cz/globus/letaky/aktualni`) vyparsuje strukturovaný objekt aktivního hlavního letáku
+    (`actionOfferId`, `validFrom`, `validTo`, `storeDocuments[].jpgAssetsProcessed`, `pdfAsset`).
     """
-    candidates = find_globus_pdf_candidates(html, base_url)
-    if not candidates:
-        return None, None, None
+    m = NUXT_DATA_RE.search(html)
+    if not m:
+        return None
 
-    _, best_url, best_context = candidates[0]
+    try:
+        data = json.loads(m.group(1))
+    except ValueError:
+        return None
+    if not isinstance(data, list):
+        return None
 
-    valid_from: str | None = None
-    valid_to: str | None = None
-    m = DATE_RANGE_RE.search(best_context)
-    if m:
-        year = date.today().year
-        d1, m1, d2, m2 = map(int, m.groups())
-        y2 = year + 1 if m2 < m1 else year
-        try:
-            valid_from = date(year, m1, d1).isoformat()
-            valid_to = date(y2, m2, d2).isoformat()
-        except ValueError:
-            pass
+    # Hledáme klíč `leaflet-detail-active-pardubice` (nebo obecně `leaflet-detail-active-*`)
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        preferred_keys = [k for k in item.keys() if k == "leaflet-detail-active-pardubice"]
+        fallback_keys = [k for k in item.keys() if k.startswith("leaflet-detail-active-")]
+        for key in preferred_keys + fallback_keys:
+            resolved = _resolve_nuxt_value(data, item[key])
+            if isinstance(resolved, dict) and resolved.get("actionOfferId"):
+                return resolved
+    return None
 
-    return best_url, valid_from, valid_to
+
+def extract_globus_page_urls(leaflet: dict) -> tuple[list[str], str | None]:
+    """
+    Z objektu aktivního letáku Globusu vybere seznam přímých URL obrázků stránek
+    (`action-offers.globus.cz/...-1218`) a volitelně záložní `pdfAsset` URL.
+    """
+    store_docs = leaflet.get("storeDocuments") or []
+    if not isinstance(store_docs, list) or not store_docs:
+        return [], None
+
+    first_doc = store_docs[0]
+    if not isinstance(first_doc, dict):
+        return [], None
+
+    pdf_asset = first_doc.get("pdfAsset") if isinstance(first_doc.get("pdfAsset"), str) else None
+    urls: list[str] = []
+
+    processed = first_doc.get("jpgAssetsProcessed")
+    if isinstance(processed, list):
+        for entry in processed:
+            if not isinstance(entry, dict):
+                continue
+            opt = entry.get("optimized") if isinstance(entry.get("optimized"), dict) else {}
+            best = (
+                opt.get("1218")
+                or opt.get("1540")
+                or opt.get("866")
+                or opt.get("original")
+                or entry.get("original")
+            )
+            if isinstance(best, str) and best.startswith("http"):
+                urls.append(best)
+
+    if not urls:
+        raw_jpgs = first_doc.get("jpgAssets")
+        if isinstance(raw_jpgs, list):
+            for u in raw_jpgs:
+                if isinstance(u, str) and u.startswith("http"):
+                    urls.append(u)
+
+    return urls, pdf_asset
+
+
+def _iso_date_prefix(value: str | None, fallback: str) -> str:
+    if isinstance(value, str) and len(value) >= 10 and value[4] == "-" and value[7] == "-":
+        return value[:10]
+    return fallback
 
 
 class GlobusPardubiceScraper(StoreScraper):
@@ -123,53 +122,119 @@ class GlobusPardubiceScraper(StoreScraper):
     subtitle = "Pardubice · Poděbradská 293"
     brand_color = "#E87722"
 
-    landing_url = "https://www.globus.cz/pardubice/letaky"
+    # Přímá URL na aktuální hlavní leták pobočky Pardubice (bez GDPR PDF z patičky!)
+    landing_url = "https://www.globus.cz/pardubice/letaky/aktualni"
+    fallback_landing_url = "https://www.globus.cz/globus/letaky/aktualni"
 
-    def fetch_current_flyer(self, url_override: str | None = None) -> ScrapedFlyer:
+    def fetch_current_flyer(
+        self,
+        url_override: str | None = None,
+        known_flyer_id: str | None = None,
+    ) -> ScrapedFlyer | None:
         import httpx
 
         env_override = os.getenv("GLOBUS_PARDUBICE_PDF_URL", "").strip()
-        target_url = env_override or (url_override or "").strip() or self.landing_url
+        raw_override = env_override or (url_override or "").strip()
+
+        # Pokud má uživatel ze starší verze v nastavení uložen obecný rozcestník `/pardubice/letaky`,
+        # automaticky jej přepíšeme na `/pardubice/letaky/aktualni` (hlavní leták).
+        if raw_override.rstrip("/") == "https://www.globus.cz/pardubice/letaky":
+            target_url = self.landing_url
+        else:
+            target_url = raw_override or self.landing_url
+
         print(f"[{self.store_id}] Zdrojová URL: {target_url}")
 
         with httpx.Client(headers=DEFAULT_HEADERS, follow_redirects=True, timeout=40.0) as client:
-            valid_from: str | None = None
-            valid_to: str | None = None
+            today = date.today()
 
+            # Varianta A: Přímé PDF z ručního override
             if target_url.lower().split("?")[0].endswith(".pdf"):
-                pdf_url = target_url
-            else:
-                resp = client.get(target_url)
-                resp.raise_for_status()
-                candidates = find_globus_pdf_candidates(resp.text, str(resp.url))
-                for score, cand_url, _ in candidates[:5]:
-                    print(f"[{self.store_id}] Kandidát (skóre {score}): {cand_url}")
-                pdf_url, valid_from, valid_to = extract_globus_pardubice_pdf(resp.text, str(resp.url))
+                flyer_id = make_stable_flyer_id(self.store_id, target_url)
+                if known_flyer_id and known_flyer_id == flyer_id:
+                    print(f"[{self.store_id}] Žádný nový leták (aktuální: {flyer_id}), přeskakuji.")
+                    return None
+                pdf_resp = client.get(target_url)
+                pdf_resp.raise_for_status()
+                pages = render_pdf_bytes_to_webp(pdf_resp.content)
+                return ScrapedFlyer(
+                    store_id=self.store_id,
+                    flyer_id=flyer_id,
+                    title="Akční leták Globus Pardubice",
+                    valid_from=today.isoformat(),
+                    valid_to=(today + timedelta(days=6)).isoformat(),
+                    source_url=target_url,
+                    pages=pages,
+                )
 
-            if not pdf_url:
+            # Varianta B: Nuxt SSR stránka Globusu (`.../letaky/aktualni`)
+            leaflet: dict | None = None
+            used_url = target_url
+            for candidate_url in (target_url, self.fallback_landing_url):
+                resp = client.get(candidate_url)
+                if resp.status_code != 200:
+                    print(f"[{self.store_id}] {candidate_url} -> HTTP {resp.status_code}")
+                    continue
+                leaflet = extract_globus_nuxt_active_leaflet(resp.text)
+                if leaflet:
+                    used_url = str(resp.url)
+                    break
+
+            if not leaflet:
                 raise RuntimeError(
-                    f"Na {target_url} se nepodařilo najít PDF odkaz. "
+                    f"Na {target_url} se nepodařilo vyparsovat aktivní leták z __NUXT_DATA__. "
                     "Vlož přímou URL PDF v aplikaci (Pořadí uliček -> Zdrojová URL) nebo nahraj PDF ručně."
                 )
 
-            print(f"[{self.store_id}] Vybrané PDF: {pdf_url}")
-            pdf_resp = client.get(pdf_url)
-            pdf_resp.raise_for_status()
+            offer_id = str(leaflet.get("actionOfferId"))
+            flyer_id = f"globus-pardubice-{offer_id}"
+            valid_from = _iso_date_prefix(leaflet.get("validFrom"), today.isoformat())
+            valid_to = _iso_date_prefix(leaflet.get("validTo"), (today + timedelta(days=6)).isoformat())
 
-            content_type = pdf_resp.headers.get("content-type", "").lower()
-            if "pdf" not in content_type and not pdf_resp.content.startswith(b"%PDF"):
-                raise RuntimeError(
-                    f"URL {pdf_url} nevrátila PDF soubor (Content-Type: {content_type})."
+            # Rychlé ukončení před stahováním obrázků, pokud už tento leták máme!
+            if known_flyer_id and known_flyer_id == flyer_id:
+                print(
+                    f"[{self.store_id}] Žádný nový leták "
+                    f"(aktuální: {flyer_id}, platnost {valid_from} – {valid_to}), přeskakuji."
                 )
+                return None
 
-            pages = render_pdf_bytes_to_webp(pdf_resp.content)
-            today = date.today()
+            page_urls, pdf_asset = extract_globus_page_urls(leaflet)
+
+            if page_urls:
+                print(
+                    f"[{self.store_id}] Stahuji {len(page_urls)} stránek z Globus CDN "
+                    f"(offerId={offer_id}, platnost {valid_from} – {valid_to})…"
+                )
+                pages: list[ScrapedPage] = []
+                for idx, img_url in enumerate(page_urls, start=1):
+                    img_resp = client.get(img_url)
+                    img_resp.raise_for_status()
+                    webp_bytes, w, h = optimize_image_bytes_to_webp(
+                        img_resp.content, max_width=1150, quality=76
+                    )
+                    pages.append(
+                        ScrapedPage(
+                            page_number=idx,
+                            image_bytes=webp_bytes,
+                            width=w,
+                            height=h,
+                        )
+                    )
+            elif pdf_asset:
+                print(f"[{self.store_id}] Fallback na Globus PDF asset: {pdf_asset}")
+                pdf_resp = client.get(pdf_asset)
+                pdf_resp.raise_for_status()
+                pages = render_pdf_bytes_to_webp(pdf_resp.content, target_width=1150, quality=76)
+            else:
+                raise RuntimeError(f"Aktivní leták Globus ({offer_id}) neobsahuje obrázky ani PDF.")
+
             return ScrapedFlyer(
                 store_id=self.store_id,
-                flyer_id=make_stable_flyer_id(self.store_id, pdf_url),
+                flyer_id=flyer_id,
                 title="Akční leták Globus Pardubice",
-                valid_from=valid_from or today.isoformat(),
-                valid_to=valid_to or (today + timedelta(days=6)).isoformat(),
-                source_url=pdf_url,
+                valid_from=valid_from,
+                valid_to=valid_to,
+                source_url=used_url,
                 pages=pages,
             )

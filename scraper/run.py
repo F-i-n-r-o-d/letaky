@@ -95,19 +95,26 @@ def main() -> int:
             upload_flyer_to_firebase(scraper, flyer, force=args.force)
         return 0
 
-    # Automatizovaný režim přes StoreScraper
+    # Automatizovaný režim přes StoreScraper (rychlá kontrola stavu -> stahuje jen když je nový leták)
     had_error = False
     for store_id in args.stores:
         try:
             scraper = get_scraper(store_id)
+            active_flyer_id: str | None = None
             configured_url: str | None = None
             if not args.dry_run:
-                from firebase_uploader import get_store_scraper_url
+                from firebase_uploader import get_store_state
 
-                configured_url = get_store_scraper_url(store_id)
+                active_flyer_id, configured_url = get_store_state(store_id)
 
-            print(f"[{store_id}] Stahuji aktuální leták…")
-            flyer = scraper.fetch_current_flyer(url_override=configured_url)
+            print(f"[{store_id}] Kontroluji aktuální leták…")
+            flyer = scraper.fetch_current_flyer(
+                url_override=configured_url,
+                known_flyer_id=None if args.force else active_flyer_id,
+            )
+            if flyer is None:
+                continue
+
             if args.dry_run:
                 save_dry_run(flyer, Path(__file__).parent / "output")
             else:

@@ -2,8 +2,9 @@ name: Synchronizace akčních letáků
 
 on:
   schedule:
-    # Každé pondělí a středu v 05:15 UTC (06:15 SEČ / 07:15 SELČ) – odpovídá startu nových letáků
-    - cron: '15 5 * * 1,3'
+    # 2x denně (06:15 a 18:15 UTC = 07:15 a 19:15 SEČ / 08:15 a 20:15 SELČ)
+    # Rychlá kontrola: pokud nový leták ještě nevyšel, nic nestahuje ani nezapisuje.
+    - cron: '15 6,18 * * *'
   workflow_dispatch:
     inputs:
       stores:

@@ -15,6 +15,19 @@ class ScrapedPage:
 
 
 @dataclass
+class FlyerProbe:
+    """Rychlá kontrola metadat nového letáku (bez stahování samotných obrázků stránek)."""
+
+    store_id: str
+    flyer_id: str
+    title: str
+    valid_from: str  # YYYY-MM-DD
+    valid_to: str    # YYYY-MM-DD
+    source_url: str | None = None
+    page_count: int = 0
+
+
+@dataclass
 class ScrapedFlyer:
     store_id: str
     flyer_id: str
@@ -35,7 +48,8 @@ def make_stable_flyer_id(store_id: str, identifier: str) -> str:
 class StoreScraper(ABC):
     """
     Rozhraní pro přidávání dalších obchodních řetězců (např. Lidl, Kaufland, Billa).
-    Každý obchod implementuje jedinou metodu `fetch_current_flyer()`.
+    Podporuje dvoufázový běh: rychlý `probe_latest_flyer()` pro 2x denní kontrolu
+    a `fetch_current_flyer()` pro stažení stránek jen tehdy, když vyšel nový leták.
     """
 
     store_id: str
@@ -43,7 +57,22 @@ class StoreScraper(ABC):
     subtitle: str
     brand_color: str
 
+    def probe_latest_flyer(self, url_override: str | None = None) -> FlyerProbe | None:
+        """
+        Volitelná rychlá kontrola existence nového letáku.
+        Pokud vrátí None, pipeline rovnou zavolá `fetch_current_flyer()`.
+        """
+        return None
+
     @abstractmethod
-    def fetch_current_flyer(self, url_override: str | None = None) -> ScrapedFlyer:
-        """Stáhne aktuální leták obchodu a vrátí jej jako sérii optimalizovaných obrázků stránek."""
+    def fetch_current_flyer(
+        self,
+        url_override: str | None = None,
+        known_flyer_id: str | None = None,
+    ) -> ScrapedFlyer | None:
+        """
+        Stáhne aktuální leták obchodu a vrátí jej jako sérii optimalizovaných obrázků stránek.
+        Pokud je zadané `known_flyer_id` shodné s nalezeným nejnovějším letákem, vrátí None
+        (nic nestahuje ani nekonvertuje).
+        """
         raise NotImplementedError

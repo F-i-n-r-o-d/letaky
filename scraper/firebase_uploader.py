@@ -31,17 +31,22 @@ def init_firebase() -> None:
     firebase_admin.initialize_app(cred)
 
 
-def get_store_scraper_url(store_id: str) -> str | None:
-    """Načte uživatelem nastavenou zdrojovou URL letáku z Firestore `stores/{storeId}.scraperUrl`."""
+def get_store_state(store_id: str) -> tuple[str | None, str | None]:
+    """
+    V jediném čtení z Firestore vrátí `(active_flyer_id, scraper_url)` pro daný obchod.
+    Díky tomu 2x denní kontrola pozná bez stahování obrázků, zda už vyšel nový leták.
+    """
     init_firebase()
     db = firestore.client()
     snap = db.collection("stores").document(store_id).get()
     if not snap.exists:
-        return None
-    url = (snap.to_dict() or {}).get("scraperUrl")
-    if isinstance(url, str) and url.strip():
-        return url.strip()
-    return None
+        return None, None
+    data = snap.to_dict() or {}
+    active = data.get("activeFlyer") or {}
+    active_id = active.get("id") if isinstance(active.get("id"), str) else None
+    url = data.get("scraperUrl")
+    clean_url = url.strip() if isinstance(url, str) and url.strip() else None
+    return active_id, clean_url
 
 
 def _delete_old_flyer(db, store_id: str, old_flyer_id: str) -> None:

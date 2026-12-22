@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -9,12 +11,17 @@ if str(SCRAPER_DIR) not in sys.path:
     sys.path.insert(0, str(SCRAPER_DIR))
 
 from scrapers.albert import (
-    extract_albert_hypermarket_source,
-    extract_albert_hypermarket_subpage,
+    build_albert_hm_base_url,
     extract_publitas_page_urls,
+    extract_publitas_pid,
+    get_candidate_iso_weeks,
+    parse_albert_validity_dates,
 )
 from scrapers.base import make_stable_flyer_id
-from scrapers.globus import extract_globus_pardubice_pdf
+from scrapers.globus import (
+    extract_globus_nuxt_active_leaflet,
+    extract_globus_page_urls,
+)
 from scrapers.registry import SCRAPER_REGISTRY, get_scraper
 
 
@@ -25,35 +32,18 @@ class TestScraperParsers(unittest.TestCase):
         self.assertEqual(get_scraper("albert-hypermarket").store_name, "Albert Hypermarket")
         self.assertEqual(get_scraper("globus-pardubice").store_name, "Globus Pardubice")
 
-    def test_albert_prefers_hypermarket_over_supermarket(self) -> None:
-        html = """
-        <html><body>
-          <a href="https://view.publitas.com/albert-ceska-republika/letak-supermarket-w48">Supermarket leták</a>
-          <a href="https://view.publitas.com/albert-ceska-republika/letak-hypermarket-w48">Hypermarket leták</a>
-        </body></html>
-        """
-        found = extract_albert_hypermarket_source(html, "https://www.albert.cz/aktualni-letaky")
-        self.assertEqual(
-            found,
-            "https://view.publitas.com/albert-ceska-republika/letak-hypermarket-w48",
-        )
+    def test_albert_candidate_weeks_across_year_boundary(self) -> None:
+        weeks = get_candidate_iso_weeks(date(2026, 12, 29))
+        self.assertEqual(weeks, [52, 53, 1])
+        self.assertEqual(build_albert_hm_base_url(52), "https://letaky.albert.cz/52hm_akcni_letak")
+        self.assertEqual(build_albert_hm_base_url(1), "https://letaky.albert.cz/01hm_akcni_letak")
 
-    def test_albert_subpage_discovery(self) -> None:
-        html = """
-        <html><body>
-          <a href="/aktualni-letaky/supermarket">Leták Supermarket</a>
-          <a href="/aktualni-letaky/hypermarket">Leták Hypermarket</a>
-        </body></html>
-        """
-        sub = extract_albert_hypermarket_subpage(html, "https://www.albert.cz/aktualni-letaky")
-        self.assertEqual(sub, "https://www.albert.cz/aktualni-letaky/hypermarket")
-
-    def test_publitas_spreads_extraction(self) -> None:
+    def test_publitas_relative_urls_and_pid_extraction(self) -> None:
         payload = [
             {
                 "pages": [
-                    {"images": {"at1600": "https://cdn.publitas.com/p1-1600.webp"}},
-                    {"images": {"at1200": "https://cdn.publitas.com/p2-1200.webp"}},
+                    {"images": {"at1200": "/90263/3621412/pages/p1-at1200.jpg"}},
+                    {"images": {"at1600": "/90263/3621412/pages/p2-at1600.jpg"}},
                 ]
             },
             {
@@ -62,38 +52,64 @@ class TestScraperParsers(unittest.TestCase):
                 ]
             },
         ]
-        urls = extract_publitas_page_urls(payload)
+        self.assertEqual(extract_publitas_pid(payload), 3621412)
+        urls = extract_publitas_page_urls(payload, base_host="https://letaky.albert.cz")
         self.assertEqual(
             urls,
             [
-                "https://cdn.publitas.com/p1-1600.webp",
-                "https://cdn.publitas.com/p2-1200.webp",
+                "https://letaky.albert.cz/90263/3621412/pages/p1-at1200.jpg",
+                "https://letaky.albert.cz/90263/3621412/pages/p2-at1600.jpg",
                 "https://cdn.publitas.com/p3.jpg",
             ],
         )
 
-    def test_globus_pardubice_pdf_and_dates(self) -> None:
-        html = """
-        <html><body>
-          <div class="card">
-            <span>Katalog restaurace</span>
-            <a href="/media/restaurace.pdf">Stáhnout PDF</a>
-          </div>
-          <div class="card">
-            <h3>Hlavní akční leták Pardubice 16. 12. – 22. 12.</h3>
-            <a href="/media/letaky/globus-pardubice-w51.pdf">Stáhnout PDF</a>
-          </div>
-        </body></html>
-        """
-        pdf_url, valid_from, valid_to = extract_globus_pardubice_pdf(
-            html, "https://www.globus.cz/pardubice/letaky"
+    def test_albert_validity_date_parsing(self) -> None:
+        html = (
+            '<meta name="description" '
+            'content="Od pondělí 21. 12. do čtvrtka 24. 12. 2026 ZAVŘENO – SVÁTEK" />'
         )
-        self.assertEqual(pdf_url, "https://www.globus.cz/media/letaky/globus-pardubice-w51.pdf")
-        self.assertIsNotNone(valid_from)
-        self.assertIsNotNone(valid_to)
-        assert valid_from is not None and valid_to is not None
-        self.assertTrue(valid_from.endswith("-12-16"))
-        self.assertTrue(valid_to.endswith("-12-22"))
+        v_from, v_to = parse_albert_validity_dates(html, today=date(2026, 12, 22))
+        self.assertEqual(v_from, "2026-12-21")
+        self.assertEqual(v_to, "2026-12-24")
+
+        # Přelom roku
+        html_ny = '<meta name="description" content="Od úterý 29. 12. do neděle 3. 1. 2027" />'
+        v_from2, v_to2 = parse_albert_validity_dates(html_ny, today=date(2026, 12, 28))
+        self.assertEqual(v_from2, "2026-12-29")
+        self.assertEqual(v_to2, "2027-01-03")
+
+    def test_globus_nuxt_active_leaflet_parsing(self) -> None:
+        # Simulace Nuxt 3 devalue pole v __NUXT_DATA__
+        nuxt_array = [
+            ["ShallowReactive", 1],
+            {"leaflet-detail-active-pardubice": 2},
+            {
+                "actionOfferId": 3,
+                "validFrom": 4,
+                "validTo": 5,
+                "storeDocuments": 6,
+            },
+            "6b1c0e029410cc8d220ce72b",
+            "2026-12-16T00:00:00.000+01:00",
+            "2026-12-24T23:59:59.000+01:00",
+            [7],
+            {"pdfAsset": 8, "jpgAssetsProcessed": 9},
+            "https://gapi.globus.cz/OnlineAsset/3/asset?assetID=pdf-1",
+            [10],
+            {"optimized": 11},
+            {"1218": 12},
+            "https://action-offers.globus.cz/abc123-1218",
+        ]
+        html = f'<html><script id="__NUXT_DATA__" type="application/json">{json.dumps(nuxt_array)}</script></html>'
+
+        leaflet = extract_globus_nuxt_active_leaflet(html)
+        self.assertIsNotNone(leaflet)
+        assert leaflet is not None
+        self.assertEqual(leaflet["actionOfferId"], "6b1c0e029410cc8d220ce72b")
+
+        urls, pdf_asset = extract_globus_page_urls(leaflet)
+        self.assertEqual(urls, ["https://action-offers.globus.cz/abc123-1218"])
+        self.assertEqual(pdf_asset, "https://gapi.globus.cz/OnlineAsset/3/asset?assetID=pdf-1")
 
     def test_stable_flyer_id_is_deterministic(self) -> None:
         a = make_stable_flyer_id("albert-hypermarket", "https://example.com/w51")
